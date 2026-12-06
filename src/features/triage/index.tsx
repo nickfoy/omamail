@@ -406,6 +406,7 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
             }}
           />
           <Button testID="triage-act" label={starred("act", "Act...")} onPress={() => row.set("act")} />
+          <Button testID="triage-done" label={starred("done", "Done")} onPress={() => triage.decide("done")} />
           <Button testID="triage-noise" label={starred("noise", "Noise")} onPress={() => triage.decide("noise")} />
           <Button testID="triage-digest" label={starred("digest", "Digest")} onPress={() => triage.decide("digest")} />
           <Button testID="triage-know" label={starred("know", "Know")} onPress={() => triage.decide("know")} />
@@ -472,7 +473,7 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
 }
 
 const DECISION_NAMES: Record<string, string> = {
-  reply: "Reply", noise: "Noise", digest: "Digest", know: "Know", order: "Orders", finance: "Finance",
+  reply: "Reply", done: "Done", noise: "Noise", digest: "Digest", know: "Know", order: "Orders", finance: "Finance",
   act: "Act", bill: "Bill", watch: "Watch", travel: "Travel",
 };
 

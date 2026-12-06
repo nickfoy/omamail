@@ -26,8 +26,9 @@ use serde_json::{Value, json};
 use super::store::{Example, Store};
 
 /// The decisions a suggestion can be.
-pub(super) const LABELS: [&str; 10] = [
+pub(super) const LABELS: [&str; 11] = [
     "reply", "noise", "digest", "know", "order", "finance", "act", "bill", "watch", "travel",
+    "done",
 ];
 const N: usize = LABELS.len();
 const YOURS: f64 = 3.0;
@@ -323,6 +324,7 @@ fn phrase(label: &str, k: u32, n: u32, whom: &str) -> String {
         "noise" => format!("{k} of {n} from {whom} went unread or to Noise"),
         "act" => format!("{k} of {n} from {whom} were flagged or Act"),
         "watch" => format!("you watched {k} of {n} from {whom}"),
+        "done" => format!("{k} of {n} from {whom} needed nothing from you"),
         other => format!("you filed {k} of {n} from {whom} as {}", noun(other)),
     }
 }

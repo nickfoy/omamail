@@ -13,7 +13,7 @@ import {
 import { triage, type Conversation, type Pile } from "./store";
 
 const NAMES: Record<string, string> = {
-  noise: "Noise", digest: "Digest", know: "Know", order: "Orders", finance: "Finance", travel: "Travel",
+  done: "Done", noise: "Noise", digest: "Digest", know: "Know", order: "Orders", finance: "Finance", travel: "Travel",
   watch: "Watch", trip: "Trip over", reply: "Reply", act: "Act", bill: "Bill", invite: "Invitation",
 };
 const name = (decision: string) => NAMES[decision] ?? decision;

@@ -22,7 +22,7 @@ export interface Brief {
 }
 
 /** The decisions Claude may suggest: the ones the Triage row offers. */
-export const DECISIONS = ["reply", "noise", "digest", "know", "order", "finance", "act", "bill", "watch", "travel"];
+export const DECISIONS = ["reply", "done", "noise", "digest", "know", "order", "finance", "act", "bill", "watch", "travel"];
 
 export interface BriefState {
   state: "loading" | "ready" | "error" | "off";
@@ -61,7 +61,8 @@ export const PROMPT = [
   "replies: up to three short alternative reply bodies the owner might send, each taking a different stance",
   "(for example yes, not now, a question back), in the language of the message, plain text, with no subject,",
   "no signature and no placeholders such as [Name]; [] when no reply is needed.",
-  "decision: the one the owner most likely wants, from reply (needs an answer), noise (nothing of value),",
+  "decision: the one the owner most likely wants, from reply (needs an answer), done (read, nothing to do: a thanks,",
+  "an FYI, already handled), noise (nothing of value),",
   "digest (worth a skim later), know (worth keeping as knowledge), order (orders, receipts, deliveries),",
   "finance (statements and money mail with nothing to do), act (a task with a deadline), bill (a bill to pay),",
   "watch (wait and see), travel (a trip). `history`, when given, is what the owner did with this sender before.",

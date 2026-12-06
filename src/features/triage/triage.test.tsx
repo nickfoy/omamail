@@ -213,6 +213,13 @@ test("triage Noise decides every queued message of the conversation and moves on
   expect(decide?.params).toEqual({ accountId: "m365:me@contoso.com", threadId: "t1", ids: ["a1", "a2"], decision: "noise" });
 });
 
+test("triage Done archives a conversation that needs nothing, apart from Noise", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-done");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("done");
+});
+
 test("triage Digest archives the conversation for the Digest and moves on", async () => {
   const { app, calls } = await start();
   await app.press("id:triage-digest");

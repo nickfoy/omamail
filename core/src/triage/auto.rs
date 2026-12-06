@@ -25,8 +25,9 @@ const INVALID: &str = "invalid_params";
 /// Filing decisions with a pile, and their default automatic and pile thresholds. Automation
 /// starts off for every one of them: piles first, and you turn automation on when the replay
 /// shows it would have been right.
-pub(super) const PILES: [(&str, f64, f64); 7] = [
+pub(super) const PILES: [(&str, f64, f64); 8] = [
     ("noise", 0.92, 0.7),
+    ("done", 0.92, 0.7),
     ("digest", 0.9, 0.7),
     ("order", 0.9, 0.7),
     ("finance", 0.9, 0.7),

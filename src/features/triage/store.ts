@@ -20,7 +20,7 @@ import * as Unsub from "../../mail/message/unsubscribe";
 import { Backend } from "omamail-native";
 import { briefOf, requestBrief, type BriefState } from "./brief";
 
-export type Decision = "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel" | "invite";
+export type Decision = "done" | "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel" | "invite";
 export type Response = "accept" | "tentative" | "decline";
 
 /** A meeting request's event, as Outlook's calendar has it. */
@@ -73,7 +73,7 @@ export interface Conversation {
 }
 
 /** The filing decisions that have piles, in the order the piles are shown. */
-export const PILES: Decision[] = ["noise", "digest", "order", "finance", "know", "travel", "watch"];
+export const PILES: Decision[] = ["done", "noise", "digest", "order", "finance", "know", "travel", "watch"];
 
 export interface Pile {
   decision: Decision;

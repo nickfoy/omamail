@@ -7,7 +7,8 @@
 //!   deadline choices for `act`, worked out in local time. `order` may also be `priority`. The queued messages' header copies go to
 //!   the store, which is what `decide` reads the before-state from.
 //! - `decide {accountId, threadId, ids, decision, due?}` applies one decision to a conversation's
-//!   queued messages: `noise` archives naked and marks read; `digest` does the same and keeps the
+//!   queued messages: `noise` archives naked and marks read; `done` (read, nothing to do: a
+//!   thanks, an FYI) does the same and teaches nothing against the sender; `digest` does the same and keeps the
 //!   decision, which is what the Daily Digest is built from; `know` does the same and keeps the
 //!   decision until the conversation is saved to Hermes's memory, and files it under the `Know`
 //!   category; `order` (receipts, order confirmations, shipping and delivery notices) and `finance`
@@ -360,7 +361,9 @@ pub(super) fn change(
     Ok(match decision {
         // Digest mail is read later in the Digest, from the Archive: it leaves the Inbox as Noise does.
         // An answered invitation is done: the answer is in the calendar, sent by the app first.
-        "noise" | "digest" | "invite" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+        // Done: read, nothing to do (a thanks, an FYI). Archived like Noise, but it says nothing
+        // against the sender, so learning keeps them apart.
+        "noise" | "digest" | "invite" | "done" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
         // Filed: archived with the one category that says what kind of mail it is, so it can be
         // found by it in Outlook. Know mail also goes to Hermes's memory from the record kept here.
         "finance" | "order" | "know" | "trip" => json!({
@@ -396,7 +399,7 @@ pub(super) fn kind(decision: &str) -> &'static str {
 pub(super) fn archives(decision: &str) -> bool {
     matches!(
         decision,
-        "noise" | "digest" | "know" | "order" | "finance" | "reply" | "invite" | "trip"
+        "noise" | "digest" | "know" | "order" | "finance" | "reply" | "invite" | "trip" | "done"
     )
 }
 
@@ -1064,6 +1067,20 @@ mod tests {
                 "2026-12-18"
             ]
         );
+    }
+
+    #[test]
+    fn done_archives_and_marks_read_like_noise_and_undo_brings_it_back() {
+        let prior = crate::triage::store::Message {
+            unread: true,
+            flag_status: "notFlagged".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            change("done", &prior, None).unwrap(),
+            json!({"removeLabelIds": ["INBOX", "UNREAD"]})
+        );
+        assert!(archives("done"));
     }
 
     #[test]
