@@ -685,7 +685,10 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
 - **Triage** in the sidebar and the app menu opens a page over the mail
   (`src/features/triage/`); Exit or Back returns. One tab per Microsoft 365
   mailbox with what waits in it; Newest or Oldest order; one conversation at a
-  time (sender, subject, the newest message's preview).
+  time: sender and subject with the decision buttons pinned above the newest
+  message, shown in full in the reader's reading mode (`reader.open`, remote
+  pictures blocked, not marked read). The next conversation's message is
+  fetched ahead.
 - Buttons: **Noise**, **Act...** (the deadline row replaces the decision row:
   Today, Tomorrow, +2, This Week, Next Week, each with its day), **Watch**,
   **Travel**, **Skip**. **Undo** takes back the run's steps, last first.
@@ -698,7 +701,7 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   `triage.undo {accountId, decisionIds}` restores that state (Inbox, read
   state, categories, flag). A flag set in another time zone comes back in UTC
   at the same clock time.
-- Not yet: the full message (the preview is the first 255 characters), Reply,
+- Not yet: earlier messages of the conversation, links and pictures, Reply,
   Digest, Receipt, Delegate, Priority and the client list, piles.
 
 ### Privacy

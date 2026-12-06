@@ -7,6 +7,7 @@
 import { batch, signal, untracked } from "nsh";
 import { app, type AccountRef } from "../../app/store";
 import { call } from "../../backend/client";
+import * as Html from "../../mail/message/html";
 import { toast } from "../../ui";
 
 export type Decision = "noise" | "act" | "watch" | "travel";
@@ -58,12 +59,27 @@ interface Step {
   decisionIds: Promise<number[]>;
 }
 
+/** A conversation's newest message, as the reader's backend renders it. */
+export interface MessageBody {
+  state: "loading" | "ready" | "error";
+  /** Reading mode: the message rebuilt as plain structure, "" when it has none. */
+  html: string;
+  /** The text, when there is no reading-mode document. */
+  text: string;
+  /** The text was made from HTML (picture markers are pictures). */
+  fromHtml: boolean;
+}
+
 const EMPTY: Queue = { state: "loading", error: "", conversations: [], complete: true, deadlines: [], at: 0 };
 
 const queues = signal<Record<string, Queue>>({});
 const accountIdSignal = signal("");
 const orderSignal = signal<Order>("newest");
 const undoSignal = signal<Step[]>([]);
+const bodies = signal<Record<string, MessageBody>>({});
+let bodySerial = 0;
+/** Bodies kept: the ones on screen and just ahead are what matter. */
+const BODIES_KEPT = 40;
 /** A press lands on the conversation it was aimed at: presses right after a
  * decision, before the next one can have been read, are dropped. */
 let quietUntil = 0;
@@ -113,6 +129,42 @@ async function load(accountId: string) {
   }
 }
 
+const bodyKey = (accountId: string, id: string) => `${accountId}\n${id}`;
+
+function setBody(key: string, body: MessageBody) {
+  const all = { ...untracked(() => bodies()), [key]: body };
+  const keys = Object.keys(all);
+  for (const old of keys.slice(0, Math.max(0, keys.length - BODIES_KEPT))) delete all[old];
+  bodies.set(all);
+}
+
+/** Reads a message for Triage: remote pictures stay blocked, and reading it
+ * does not mark it read (only a decision changes the mailbox). */
+async function loadBody(accountId: string, id: string) {
+  const key = bodyKey(accountId, id);
+  const known = untracked(() => bodies()[key]);
+  if (known && known.state !== "error") return;
+  setBody(key, { state: "loading", html: "", text: "", fromHtml: false });
+  try {
+    const resource = await call<any>("reader.open", {
+      accountId, id, requestId: `triage-${++bodySerial}`, cacheOnly: false, now: Date.now(),
+      options: { allowRemoteImages: false, remoteImageData: null, withReader: true, maxImages: 0, keepColors: false },
+    });
+    if (!resource?.nativeContent) throw new Error("Could not open that message");
+    const render = resource.nativeRender ?? {};
+    const reading = render.reader && render.reader.empty !== true ? render.reader.document ?? null : null;
+    const decoded = resource.nativeContent.body ?? {};
+    setBody(key, {
+      state: "ready",
+      html: reading ? Html.toHtml(reading, { linkImages: false, alts: Html.imageAlts(render.document ?? null) }) : "",
+      text: String(render.plainText?.text ?? decoded.text ?? ""),
+      fromHtml: !!render.plainText || decoded.source === "html",
+    });
+  } catch {
+    setBody(key, { state: "error", html: "", text: "", fromHtml: false });
+  }
+}
+
 function remove(list: Conversation[], threadId: string): Conversation[] {
   return list.filter((c) => c.threadId !== threadId);
 }
@@ -134,6 +186,23 @@ export const triage = {
     return q.conversations[q.at] ?? null;
   },
   canUndo: () => undoSignal().length > 0,
+  /** The newest message of the conversation in front, loading it (and the next
+   * one's, so moving on does not wait) when it is not here yet. */
+  body(conversation: Conversation): MessageBody {
+    const accountId = accountIdSignal();
+    const key = bodyKey(accountId, conversation.latestId);
+    const found = bodies()[key];
+    untracked(() => {
+      if (!found) void loadBody(accountId, conversation.latestId);
+      const q = queueOf(accountId);
+      const next = q.conversations[q.conversations.indexOf(conversation) + 1];
+      if (next && !bodies()[bodyKey(accountId, next.latestId)]) void loadBody(accountId, next.latestId);
+    });
+    return found ?? { state: "loading", html: "", text: "", fromHtml: false };
+  },
+  retryBody(conversation: Conversation) {
+    void loadBody(untracked(() => accountIdSignal()), conversation.latestId);
+  },
 
   /** Starts a run: every mailbox's queue, the first one with mail in front. */
   async start() {

@@ -1,6 +1,7 @@
 // Triage on a stand-in backend: the page opens from the sidebar with one tab
 // per Outlook mailbox, a decision sends `triage.decide` for every queued
-// message of the conversation in front and moves on, Act asks for its
+// message of the conversation in front and moves on, the newest message shows
+// in full, Act asks for its
 // deadline in place of the decision row, Skip sends nothing, and Undo sends
 // `triage.undo` with the decision's rows and brings the conversation back.
 import { expect, open, test } from "nsh/test";
@@ -39,6 +40,8 @@ function backend(calls: { method: string; params: any }[]) {
           }
           case "triage.decide":
             return { result: { decisionIds: params.ids.map((_: string, i: number) => 10 + i), succeededIds: params.ids, failedIds: [], error: null } };
+          case "reader.open":
+            return { result: { nativeContent: { body: { text: `The whole of message ${params.id}, well past any preview.`, source: "text" }, attachments: [] }, nativeRender: {} } };
           case "triage.undo":
             return { result: { succeededIds: ["a1", "a2"], failedIds: [], error: null } };
           default:
@@ -70,7 +73,12 @@ test("triage opens with a tab per Outlook mailbox and the newest conversation in
   const { app, calls } = await start();
   expect(app.shows("id:triage-tab-contoso.com")).toBe(true);
   expect(app.shows("id:triage-tab-fabrikam.com")).toBe(true);
-  expect(app.shows("text:Snippet 1")).toBe(true);
+  // The newest message is read in full, without marking it read.
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  const read = calls.find((c) => c.method === "reader.open");
+  expect(read?.params.accountId).toBe("m365:me@contoso.com");
+  expect(read?.params.options.allowRemoteImages).toBe(false);
+  expect(calls.some((c) => c.method === "m365.modify" || c.method === "triage.decide")).toBe(false);
   const queues = calls.filter((c) => c.method === "triage.queue").map((c) => c.params.accountId).sort();
   expect(queues).toEqual(["m365:me@contoso.com", "m365:me@fabrikam.com"]);
 });
