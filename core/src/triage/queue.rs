@@ -9,7 +9,8 @@
 //! - `decide {accountId, threadId, ids, decision, due?}` applies one decision to a conversation's
 //!   queued messages: `noise` archives naked and marks read; `digest` does the same and keeps the
 //!   decision, which is what the Daily Digest is built from; `know` does the same and keeps the
-//!   decision until the conversation is saved to Hermes's memory; `act` adds the `Act` category and a
+//!   decision until the conversation is saved to Hermes's memory; `order` (receipts, order
+//!   confirmations, shipping and delivery notices) does the same for Orders & Receipts; `act` adds the `Act` category and a
 //!   follow-up flag due at `due`; `watch` and `travel` add their category. Each message it applied
 //!   to is recorded with what it was before. Answers `{decisionIds, succeededIds, failedIds, error}`.
 //! - `undo {accountId, decisionIds}` puts those messages back as they were: in the Inbox, with their
@@ -248,7 +249,8 @@ pub(super) fn change(
     Ok(match decision {
         // Digest mail is read later in the Digest, from the Archive: it leaves the Inbox as Noise does.
         // Know mail goes to Hermes's memory from the record kept here; the mail itself is done.
-        "noise" | "digest" | "know" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+        // Order mail is read in Orders & Receipts, grouped by order from the record kept here.
+        "noise" | "digest" | "know" | "order" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
         "act" => json!({
             "categories": with(&prior.categories, "Act"),
             "followUp": {"status": "flagged", "due": due.ok_or(INVALID)?},
@@ -269,7 +271,7 @@ pub(super) fn restore(decision: &str, detail: &Value) -> Value {
             prior["flagDue"].as_str(),
         ),
     });
-    if matches!(decision, "noise" | "digest" | "know") {
+    if matches!(decision, "noise" | "digest" | "know" | "order") {
         let mut add = vec!["INBOX"];
         if prior["unread"] == true {
             add.push("UNREAD");
@@ -525,6 +527,8 @@ mod tests {
         );
         assert_eq!(restore("digest", &detail), restore("noise", &detail));
         assert_eq!(restore("know", &detail), restore("noise", &detail));
+        assert_eq!(restore("order", &detail), restore("noise", &detail));
+        assert_eq!(change("order", &prior, None), change("noise", &prior, None));
         assert_eq!(change("know", &prior, None), change("noise", &prior, None));
         let plain = json!({"prior": {"unread": false, "categories": [], "flagStatus": "notFlagged", "flagDue": null}});
         assert_eq!(

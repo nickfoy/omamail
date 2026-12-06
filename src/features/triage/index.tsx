@@ -70,6 +70,7 @@ function Decisions(props: { deadlines: Deadline[] }) {
           <Button testID="triage-act" variant="primary" label="Act..." onPress={() => choosing.set(true)} />
           <Button testID="triage-watch" label="Watch" onPress={() => triage.decide("watch")} />
           <Button testID="triage-travel" label="Travel" onPress={() => triage.decide("travel")} />
+          <Button testID="triage-order" label="Orders" onPress={() => triage.decide("order")} />
           <Button testID="triage-skip" variant="ghost" label="Skip" onPress={() => triage.skip()} />
         </View>
       }

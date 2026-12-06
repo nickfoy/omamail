@@ -9,7 +9,7 @@ import { app, type AccountRef } from "../../app/store";
 import { call } from "../../backend/client";
 import { toast } from "../../ui";
 
-export type Decision = "noise" | "digest" | "know" | "act" | "watch" | "travel";
+export type Decision = "noise" | "digest" | "know" | "order" | "act" | "watch" | "travel";
 export type Order = "newest" | "oldest";
 
 export interface Person {

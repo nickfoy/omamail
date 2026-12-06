@@ -73,7 +73,7 @@ A decision applies to **every queued message of the conversation** (R04).
 | **Digest** | Captured for today's [Digest](#daily-digest), then archived naked. One click on *Always* makes it a sender rule. |
 | **Know** | Information worth keeping: archived naked and marked read, and saved to Hermes's memory (the Obsidian vault) with a short summary, for you and Dale to find later. Until the Hermes link exists (phase 7) the decision is kept and the save waits. |
 | **Travel** | Category `Travel` (TripIt picks the mail up by Inbox Sync); stays in the Inbox until the trip is over, then archived naked. |
-| **Receipt** | Added to its order in [Orders & Receipts](#orders--receipts); archived naked. |
+| **Orders** | Receipts, order confirmations, shipping and delivery notices: added to its order in [Orders & Receipts](#orders--receipts); archived naked. |
 | **Reply** | Reply row: suggestions, already written. Choose one, edit inline (typing or voice), press a split **Send** that also sets the follow-up. Then archive, naked. Nothing goes to Drafts. |
 | **Act** | Deadline row. Category `Act` + follow-up flag due on the deadline. Stays in the Inbox. |
 | **Watch** | Category `Watch`; stays in the Inbox; on the watch list. |
@@ -536,7 +536,7 @@ data Gmail and Outlook use for their own travel and package cards), plus known
 sender domains (airlines, hotels, Amazon, carriers). That makes them reliable
 enough to automate early.
 
-**Buttons.** Travel and Receipt appear in the decision row when a message looks
+**Buttons.** Travel and Orders appear in the decision row when a message looks
 like one (and in their own piles); otherwise they are under *More ▸*. The row
 stays short, and the right button is there when it is needed.
 
@@ -692,7 +692,9 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   card and attachments, without the list's actions and without marking it read.
 - Buttons: **Noise**, **Digest** (archived like Noise; the decision is kept for
   the Daily Digest, which is built in phase 4), **Know** (archived like Noise;
-  the decision waits for the Hermes link to save it to memory), **Act...** (the deadline row replaces the decision row:
+  the decision waits for the Hermes link to save it to memory), **Orders**
+  (archived like Noise; the decision is kept for the Orders & Receipts view,
+  phase 4), **Act...** (the deadline row replaces the decision row:
   Today, Tomorrow, +2, This Week, Next Week, each with its day), **Watch**,
   **Travel**, **Skip**. **Undo** takes back the run's steps, last first.
 - `triage.queue {accountId, order?}` reads the Inbox (up to its newest 1,000
@@ -704,8 +706,11 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   `triage.undo {accountId, decisionIds}` restores that state (Inbox, read
   state, categories, flag). A flag set in another time zone comes back in UTC
   at the same clock time.
-- Not yet: earlier messages of the conversation, links and pictures, Reply,
-  Digest, Receipt, Delegate, Priority and the client list, piles.
+- Travel and Orders show on every conversation for now; showing them only
+  when a message looks like one comes with the learning (phase 3).
+- Not yet: earlier messages of the conversation, Reply, Delegate, Priority and
+  the client list, Unsubscribe + Noise forever, Accept/Decline, TLDR, reply
+  suggestions, Screener, sender rules.
 
 ### Privacy
 
@@ -756,6 +761,8 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-05: Added Travel and Orders & Receipts (grouped by order, archived on
   arrival). Trips live in TripIt; travel mail must reach TripIt and stays in the
   Inbox until its trip is completed, then is archived.
+- 2026-12-06: The Receipt button is labelled **Orders**: it takes order
+  confirmations and shipping notices as well as receipts.
 - 2026-12-06: Added **Know**: save a conversation's information to Hermes's
   memory and archive it.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
