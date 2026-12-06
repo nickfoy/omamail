@@ -24,7 +24,7 @@ function conversation(n: number, ids: string[]) {
   };
 }
 
-type Options = { delivered?: boolean };
+type Options = { delivered?: boolean; ruled?: boolean; list?: boolean };
 
 function backend(calls: { method: string; params: any }[], options: Options = {}) {
   return {
@@ -38,7 +38,10 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             const list = params.accountId === "m365:me@contoso.com"
               ? [conversation(1, ["a1", "a2"]), conversation(2, ["b1"]), conversation(3, ["c1"])]
               : [];
-            return { result: { total: list.length, complete: true, conversations: list, deadlines: DEADLINES } };
+            const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
+              ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
+              : [];
+            return { result: { total: list.length, complete: true, conversations: list, ruled, deadlines: DEADLINES } };
           }
           case "triage.decide":
             return { result: { decisionIds: params.ids.map((_: string, i: number) => 10 + i), succeededIds: params.ids, failedIds: [], error: null } };
@@ -46,6 +49,10 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: {
               nativeContent: { body: { text: `The whole of message ${params.id}, well past any preview.`, source: "text" }, attachments: [] },
               nativeRender: {},
+              headers: options.list ? [
+                { name: "List-Unsubscribe", value: "<https://lists.example.com/u/1>" },
+                { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" },
+              ] : [],
               nativeSummary: {
                 id: params.id, threadId: "t1", subject: "Subject 1", messageId: "<orig@example.com>",
                 from: { name: "Sender 1", email: "s1@example.com" }, to: [{ email: "me@contoso.com" }], cc: [{ email: "ann@example.com" }],
@@ -71,6 +78,12 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             ] : [] } };
           case "triage.replied":
             return { result: { succeededIds: params.ids, failedIds: [], decisionIds: [20], sentId: "sent-1", followUp: params.followUp ? "set" : "none", error: null } };
+          case "triage.rule":
+            return { result: { pattern: params.pattern, rule: params.rule, prior: null } };
+          case "triage.rules":
+            return { result: { rules: [{ pattern: "@shop.example", rule: "order" }] } };
+          case "public.unsubscribe":
+            return { result: { status: 200 } };
           case "triage.undo":
             return { result: { succeededIds: ["a1", "a2"], failedIds: [], error: null } };
           default:
@@ -243,4 +256,54 @@ test("triage shows a conversation's earlier messages and opens one in the reader
   await app.press("id:triage-newest");
   await app.waitFor("text:The whole of message a1, well past any preview.");
   expect(calls.filter((c) => c.method === "reader.open").some((c) => c.params.id === "e1")).toBe(true);
+});
+
+test("triage files ruled conversations without asking and can take them all back", async () => {
+  const { app, calls } = await start({ ruled: true });
+  await app.waitFor("text:Filed by your rules: 2");
+  const filed = calls.filter((c) => c.method === "triage.decide").map((c) => c.params);
+  expect(filed.map((p) => [p.threadId, p.decision, p.source])).toEqual([["t8", "finance", "rule"], ["t9", "noise", "rule"]]);
+  expect(app.shows("text:Subject 1")).toBe(true);
+  await app.press("id:triage-rule-run-undo");
+  await app.waitFor("text:Subject 8");
+  const undo = calls.find((c) => c.method === "triage.undo");
+  expect(undo?.params.decisionIds).toEqual([10, 10, 11]);
+});
+
+test("triage Always saves a sender rule, files the conversation, and Undo takes both back", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-always");
+  await app.waitFor("id:triage-always-row");
+  await app.press("text:anyone at example.com");
+  await app.press("id:triage-always-finance");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "@example.com", rule: "finance" });
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("finance");
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitFor("text:Subject 1");
+  await settle();
+  const rules = calls.filter((c) => c.method === "triage.rule").map((c) => c.params);
+  expect(rules[1]).toEqual({ pattern: "@example.com", rule: null });
+});
+
+test("triage Unsubscribe + Noise posts the list's one-click unsubscribe and adds Always Noise", async () => {
+  const { app, calls } = await start({ list: true });
+  await app.waitFor("id:triage-unsubscribe");
+  await app.press("id:triage-unsubscribe");
+  await app.waitFor("text:Subject 2");
+  await settle();
+  expect(calls.find((c) => c.method === "public.unsubscribe")?.params).toEqual({ url: "https://lists.example.com/u/1" });
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "s1@example.com", rule: "noise" });
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("noise");
+});
+
+test("triage lists the sender rules and removes one", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-rules-open");
+  await app.waitFor("text:Anyone at shop.example");
+  await app.press("id:triage-rule-remove-@shop.example");
+  await settle();
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "@shop.example", rule: null });
+  expect(app.shows("id:triage-unsubscribe")).toBe(false);
 });

@@ -14,7 +14,7 @@ import {
 import { inlineReplyAddresses, type InlineReplyMode } from "../compose/store";
 import { HeldReader, reader } from "../reader";
 import {
-  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type Order, type ThreadMessage,
+  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type Order, type Rule, type SenderRule, type ThreadMessage, senderPattern,
 } from "./store";
 
 export { triage } from "./store";
@@ -226,10 +226,14 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
 
 function Decisions(props: { conversation: Conversation; deadlines: Deadline[] }) {
   // Act and Reply ask for more in the same place: the row is replaced, never covered.
-  const row = signal<"decide" | "act" | "bill" | "reply">("decide");
+  const row = signal<"decide" | "act" | "bill" | "reply" | "always">("decide");
+  const scope = signal<"address" | "domain">("address");
   effect(() => {
     props.conversation.threadId;
-    untracked(() => row.set("decide"));
+    untracked(() => {
+      row.set("decide");
+      scope.set("address");
+    });
   });
   const act = (due: string) => {
     const decision = row() === "bill" ? "bill" : "act";
@@ -259,7 +263,39 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
           <Button testID="triage-order" label="Orders" onPress={() => triage.decide("order")} />
           <Button testID="triage-finance" label="Finance" onPress={() => triage.decide("finance")} />
           <Button testID="triage-bill" label="Bill..." onPress={() => row.set("bill")} />
+          <If when={triage.canUnsubscribe(props.conversation)}>
+            <Button testID="triage-unsubscribe" label="Unsubscribe + Noise" onPress={() => triage.unsubscribe()} />
+          </If>
+          <Button testID="triage-always" label="Always..." onPress={() => row.set("always")} />
           <Button testID="triage-skip" variant="ghost" label="Skip" onPress={() => triage.skip()} />
+        </View>
+      </If>
+      <If when={row() === "always"}>
+        <View testID="triage-always-row" class="flex-row flex-wrap items-center gap-2">
+          <Text class={TEXT.caption}>Always file mail from</Text>
+          <SegmentedControl
+            label="Whose mail"
+            options={[
+              { value: "address", label: senderPattern(props.conversation, "address") || "this sender" },
+              { value: "domain", label: `anyone at ${senderPattern(props.conversation, "domain").slice(1) || "this domain"}` },
+            ]}
+            value={scope()}
+            onChange={(value: "address" | "domain") => scope.set(value)}
+          />
+          <Text class={TEXT.caption}>as</Text>
+          <Each of={RULES} key={(r: { value: Rule; label: string }) => r.value}>
+            {(r: () => { value: Rule; label: string }) => (
+              <Button
+                testID={`triage-always-${r().value}`}
+                label={r().label}
+                onPress={() => {
+                  row.set("decide");
+                  triage.always(r().value, scope());
+                }}
+              />
+            )}
+          </Each>
+          <Button testID="triage-always-cancel" variant="ghost" label="Cancel" onPress={() => row.set("decide")} />
         </View>
       </If>
       <If when={row() === "act" || row() === "bill"}>
@@ -284,11 +320,83 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
   );
 }
 
+const RULES: { value: Rule; label: string }[] = [
+  { value: "noise", label: "Noise" },
+  { value: "digest", label: "Digest" },
+  { value: "finance", label: "Finance" },
+  { value: "order", label: "Orders" },
+];
+
+function ruleLabel(rule: string): string {
+  return RULES.find((r) => r.value === rule)?.label ?? rule;
+}
+
+/** What the sender rules filed in this mailbox, with a way to take it all back. */
+function RuleRunLine() {
+  const run = () => triage.ruleRun(triage.accountId());
+  return (
+    <If when={run() !== null}>
+      <View testID="triage-rule-run" class={cx("flex-row items-center gap-3 px-6 py-2 border-b", LINE.divider)}>
+        <Text class={cx(TEXT.caption, "flex-1")}>
+          {run()!.state === "filing"
+            ? `Filing by your rules: ${run()!.filed}...`
+            : `Filed by your rules: ${run()!.filed}${run()!.failed > 0 ? ` (${run()!.failed} could not be filed and stay in the Inbox)` : ""}`}
+        </Text>
+        <If when={run()!.state === "done" && run()!.filed > 0}>
+          <Button testID="triage-rule-run-undo" size="small" variant="ghost" label="Undo" onPress={() => void triage.undoRuleRun(triage.accountId())} />
+        </If>
+      </View>
+    </If>
+  );
+}
+
+/** Every sender rule, each with a way to remove it. */
+function RulesPane() {
+  const found = () => triage.rules();
+  return (
+    <View testID="triage-rules" class="flex-1 px-6 py-4 gap-3">
+      <Text class={TEXT.title}>Sender rules</Text>
+      <Text class={TEXT.caption}>
+        Mail from these senders is filed without you when Triage reads the Inbox. Removing a rule changes nothing already filed.
+      </Text>
+      <If when={found().state === "loading" || found().state === "idle"}>
+        <ListSkeleton testID="triage-rules-loading" />
+      </If>
+      <If when={found().state === "error"}>
+        <Text class={TEXT.caption}>The rules could not be read.</Text>
+      </If>
+      <If when={found().state === "ready" && found().rules.length === 0}>
+        <Text testID="triage-rules-empty" class={TEXT.body}>No rules yet. Use Always... on a conversation to add one.</Text>
+      </If>
+      <Scroll class="flex-1">
+        <Each of={found().rules} key={(r: SenderRule) => r.pattern}>
+          {(r: () => SenderRule) => (
+            <View testID={`triage-rule-${r().pattern}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
+              <Text class={cx(TEXT.body, "flex-1")}>
+                {r().pattern.startsWith("@") ? `Anyone at ${r().pattern.slice(1)}` : r().pattern}
+              </Text>
+              <Text class={TEXT.caption}>{ruleLabel(r().rule)}</Text>
+              <Button
+                testID={`triage-rule-remove-${r().pattern}`}
+                size="small"
+                variant="ghost"
+                label="Remove"
+                onPress={() => void triage.removeRule(r().pattern)}
+              />
+            </View>
+          )}
+        </Each>
+      </Scroll>
+    </View>
+  );
+}
+
 function Body() {
   const q = () => triage.queue(triage.accountId());
   const total = () => q().conversations.length;
   return (
     <View class="flex-1">
+      <RuleRunLine />
       <If when={q().state === "loading"}>
         <View class="p-6">
           <ListSkeleton testID="triage-loading" />
@@ -328,6 +436,7 @@ function Body() {
 
 export function TriagePage() {
   void triage.start();
+  const showRules = signal(false);
   const accounts = () => triageAccounts(app.accounts());
   return (
     <View testID="triage-page" class="flex-1 bg-background">
@@ -338,6 +447,12 @@ export function TriagePage() {
           options={ORDERS}
           value={triage.order()}
           onChange={(order: Order) => triage.setOrder(order)}
+        />
+        <Button
+          testID="triage-rules-open"
+          variant="ghost"
+          label={showRules() ? "Back to Triage" : "Rules"}
+          onPress={() => showRules.set(!showRules())}
         />
         <Button testID="triage-undo" label="Undo" disabled={!triage.canUndo()} onPress={() => void triage.undo()} />
         <Button testID="triage-exit" variant="ghost" label="Exit" onPress={() => app.back()} />
@@ -371,7 +486,9 @@ export function TriagePage() {
             </Each>
           </Tabs>
         </View>
-        <Body />
+        <If when={showRules()} else={<Body />}>
+          <RulesPane />
+        </If>
       </If>
     </View>
   );

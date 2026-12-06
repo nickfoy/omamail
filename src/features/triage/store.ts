@@ -16,6 +16,7 @@ import { call } from "../../backend/client";
 import { toast } from "../../ui";
 import { deliveryStateOf, sendInlineReply, undoInlineReply, type InlineReplyMode } from "../compose/store";
 import { reader } from "../reader";
+import * as Unsub from "../../mail/message/unsubscribe";
 
 export type Decision = "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel";
 export type Order = "newest" | "oldest";
@@ -55,6 +56,22 @@ export interface Thread {
   earlier: ThreadMessage[];
 }
 
+/** What a sender rule does with their mail: filed as this decision, without you. */
+export type Rule = "noise" | "digest" | "finance" | "order";
+export interface SenderRule {
+  /** An address, or `@domain` for everyone there. */
+  pattern: string;
+  rule: string;
+}
+
+/** What the sender rules filed when a mailbox's queue was read. */
+export interface RuleRun {
+  state: "filing" | "done";
+  filed: number;
+  failed: number;
+  decisionIds: number[];
+}
+
 export interface Deadline {
   id: string;
   label: string;
@@ -86,6 +103,8 @@ interface Step {
   conversation: Conversation;
   at: number;
   kind: "skip" | "reply" | Decision;
+  /** A sender rule this step set, and the one it replaced, for Undo. */
+  rule?: { pattern: string; prior: string | null };
   /** A reply's send, while the outbox may still hold it. */
   sendId?: string;
   /** The decision's rows, once the backend has answered. */
@@ -98,6 +117,9 @@ const queues = signal<Record<string, Queue>>({});
 const accountIdSignal = signal("");
 const orderSignal = signal<Order>("newest");
 const undoSignal = signal<Step[]>([]);
+/** What each mailbox's sender rules filed on this run. */
+const ruleRunsSignal = signal<Record<string, RuleRun>>({});
+const rulesSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; rules: SenderRule[] }>({ state: "idle", rules: [] });
 /** Conversations' earlier messages, by mailbox and conversation, as they are asked for. */
 const threadsSignal = signal<Record<string, Thread>>({});
 /** An earlier message shown in place of the newest, by mailbox and conversation. */
@@ -153,10 +175,10 @@ function inFlight(accountId: string): Set<string> {
 async function load(accountId: string) {
   patch(accountId, { state: "loading", error: "" });
   try {
-    const answer = await call<{ conversations: Conversation[]; complete: boolean; deadlines: Deadline[] }>(
-      "triage.queue",
-      { accountId, order: untracked(() => orderSignal()) },
-    );
+    const answer = await call<{
+      conversations: Conversation[]; ruled?: (Conversation & { rule: Rule })[]; complete: boolean; deadlines: Deadline[];
+    }>("triage.queue", { accountId, order: untracked(() => orderSignal()) });
+    void fileByRules(accountId, answer.ruled ?? []);
     patch(accountId, {
       state: "ready",
       conversations: (answer.conversations ?? []).filter((c) => !inFlight(accountId).has(c.threadId)),
@@ -166,6 +188,50 @@ async function load(accountId: string) {
     });
   } catch (error) {
     patch(accountId, { state: "error", error: message(error) });
+  }
+}
+
+/** Files what the sender rules decide, one conversation at a time, behind the queue. */
+async function fileByRules(accountId: string, ruled: (Conversation & { rule: Rule })[]) {
+  const set = (run: RuleRun) => ruleRunsSignal.set({ ...untracked(() => ruleRunsSignal()), [accountId]: run });
+  if (ruled.length === 0) {
+    const { [accountId]: _, ...rest } = untracked(() => ruleRunsSignal());
+    ruleRunsSignal.set(rest);
+    return;
+  }
+  const run: RuleRun = { state: "filing", filed: 0, failed: 0, decisionIds: [] };
+  set(run);
+  for (const conversation of ruled) {
+    try {
+      const answer = await call<{ decisionIds: number[]; failedIds: string[] }>("triage.decide", {
+        accountId, threadId: conversation.threadId, ids: conversation.ids, decision: conversation.rule, source: "rule",
+      });
+      run.decisionIds = [...run.decisionIds, ...(answer.decisionIds ?? [])];
+      if ((answer.failedIds?.length ?? 0) === conversation.ids.length) run.failed += 1;
+      else run.filed += 1;
+    } catch {
+      run.failed += 1;
+    }
+    set({ ...run });
+  }
+  set({ ...run, state: "done" });
+}
+
+/** The pattern of a rule for a conversation's sender: their address, or their domain. */
+export function senderPattern(conversation: Conversation, scope: "address" | "domain"): string {
+  const email = (conversation.from?.email ?? "").trim().toLowerCase();
+  const at = email.lastIndexOf("@");
+  if (at < 0) return "";
+  return scope === "domain" ? email.slice(at) : email;
+}
+
+async function loadRules() {
+  rulesSignal.set({ ...untracked(() => rulesSignal()), state: "loading" });
+  try {
+    const answer = await call<{ rules: SenderRule[] }>("triage.rules", {});
+    rulesSignal.set({ state: "ready", rules: answer.rules ?? [] });
+  } catch {
+    rulesSignal.set({ ...untracked(() => rulesSignal()), state: "error" });
   }
 }
 
@@ -228,11 +294,11 @@ export const triage = {
   },
 
   /** Applies a decision to the conversation in front; `due` is Act's or Bill's deadline. */
-  decide(decision: Decision, due?: string) {
+  decide(decision: Decision, due?: string, rule?: Promise<Step["rule"]>): Step | null {
     const accountId = untracked(() => accountIdSignal());
     const q = untracked(() => queueOf(accountId));
     const conversation = q.conversations[q.at];
-    if (!conversation || Date.now() < quietUntil) return;
+    if (!conversation || Date.now() < quietUntil) return null;
     quietUntil = Date.now() + QUIET_MS;
     const request = call<{ decisionIds: number[]; failedIds: string[]; error?: string | null }>("triage.decide", {
       accountId, threadId: conversation.threadId, ids: conversation.ids, decision, ...(due ? { due } : {}),
@@ -262,6 +328,105 @@ export const triage = {
         toast({ kind: "error", title: "That decision did not reach Outlook", description: message(error) });
       },
     );
+    void rule?.then((set) => { step.rule = set; });
+    return step;
+  },
+
+  /** What the sender rules filed in a mailbox on this run. */
+  ruleRun: (accountId: string): RuleRun | null => ruleRunsSignal()[accountId] ?? null,
+  /** Puts back everything the sender rules filed in a mailbox, and reads its queue again. */
+  async undoRuleRun(accountId: string) {
+    const run = untracked(() => ruleRunsSignal())[accountId];
+    if (!run || run.state !== "done") return;
+    const { [accountId]: _, ...rest } = untracked(() => ruleRunsSignal());
+    ruleRunsSignal.set(rest);
+    try {
+      const answer = await call<{ failedIds: string[]; error?: string | null }>("triage.undo", {
+        accountId, decisionIds: run.decisionIds,
+      });
+      if ((answer.failedIds?.length ?? 0) > 0) {
+        toast({ kind: "error", title: "Undo did not reach Outlook for every message", description: answer.error ?? "" });
+      }
+    } catch (error) {
+      toast({ kind: "error", title: "Undo did not reach Outlook", description: message(error) });
+    }
+    // The rules would only file them again: the queue shows them this time.
+    const q = untracked(() => queueOf(accountId));
+    patch(accountId, { state: "loading" });
+    try {
+      const again = await call<{ conversations: Conversation[]; ruled?: Conversation[] }>("triage.queue", {
+        accountId, order: untracked(() => orderSignal()),
+      });
+      const back = (again.ruled ?? []).filter((c) => !q.conversations.some((k) => k.threadId === c.threadId));
+      patch(accountId, { state: "ready", conversations: [...back, ...(again.conversations ?? []).filter((c) => !inFlight(accountId).has(c.threadId))], at: 0 });
+    } catch (error) {
+      patch(accountId, { state: "error", error: message(error) });
+    }
+  },
+
+  /**
+   * Always: files this conversation as `rule` now, and every later one from the
+   * sender (their address, or everyone at their domain) without asking.
+   */
+  always(rule: Rule, scope: "address" | "domain") {
+    const conversation = untracked(() => triage.current());
+    if (!conversation) return;
+    const pattern = senderPattern(conversation, scope);
+    if (pattern === "") return;
+    const saved = call<{ prior: string | null }>("triage.rule", { pattern, rule }).then(
+      (answer) => ({ pattern, prior: answer.prior ?? null }),
+      (error) => {
+        toast({ kind: "error", title: "The rule was not saved", description: message(error) });
+        return undefined;
+      },
+    );
+    const step = triage.decide(rule, undefined, saved);
+    if (step) void saved.then(() => { if (untracked(() => rulesSignal()).state !== "idle") void loadRules(); });
+  },
+
+  /** Whether the message in front offers an unsubscribe the app can do on the web, by itself. */
+  canUnsubscribe(conversation: Conversation): boolean {
+    return reader.id() === conversation.latestId && Unsub.plan(reader.unsubscribeInfo(), false) === "post";
+  },
+  /** Unsubscribe + Noise forever: the list's one-click unsubscribe, then Always Noise for the sender. */
+  unsubscribe() {
+    const conversation = untracked(() => triage.current());
+    if (!conversation) return;
+    const info = untracked(() => reader.unsubscribeInfo());
+    const posting = untracked(() => triage.canUnsubscribe(conversation)) && Unsub.isPostableUrl(info.postUrl);
+    triage.always("noise", "address");
+    if (!posting) return;
+    void call<{ status?: number }>("public.unsubscribe", { url: String(info.postUrl) }).then(
+      (answer) => {
+        const status = Number(answer?.status ?? 0);
+        if (status >= 200 && status < 300) return;
+        toast({
+          kind: "info",
+          title: "The list did not confirm the unsubscribe",
+          description: `Its mail is filed as Noise from now on anyway${status ? ` (${status})` : ""}.`,
+        });
+      },
+      () => toast({
+        kind: "info",
+        title: "The unsubscribe request did not go through",
+        description: "Its mail is filed as Noise from now on anyway.",
+      }),
+    );
+  },
+
+  /** Every sender rule, read the first time they are asked for. */
+  rules() {
+    const found = rulesSignal();
+    if (found.state === "idle") untracked(() => void loadRules());
+    return found;
+  },
+  async removeRule(pattern: string) {
+    try {
+      await call("triage.rule", { pattern, rule: null });
+    } catch (error) {
+      toast({ kind: "error", title: "The rule was not removed", description: message(error) });
+    }
+    await loadRules();
   },
 
   /** The earlier messages of a conversation, read from the store the first time they are asked for. */
@@ -345,6 +510,12 @@ export const triage = {
     }
     putBack(step);
     if (step.kind === "skip") return;
+    if (step.rule) {
+      void call("triage.rule", { pattern: step.rule.pattern, rule: step.rule.prior }).then(
+        () => { if (untracked(() => rulesSignal()).state !== "idle") void loadRules(); },
+        (error) => toast({ kind: "error", title: "The rule was not taken back", description: message(error) }),
+      );
+    }
     const ids = await step.decisionIds;
     if (ids.length === 0) return;
     try {

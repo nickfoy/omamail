@@ -16,6 +16,8 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.decide" => Box::pin(queue::decide(params)).await,
         "triage.undo" => Box::pin(queue::undo(params)).await,
         "triage.conversation" => queue::conversation(params),
+        "triage.rule" => queue::rule(params),
+        "triage.rules" => queue::rules(params),
         "triage.replied" => Box::pin(queue::replied(params)).await,
         _ => Err("method_not_found"),
     }

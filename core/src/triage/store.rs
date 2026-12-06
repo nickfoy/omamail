@@ -13,7 +13,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub(crate) const FAILED: &str = "triage_store_failed";
 
-const SCHEMA: &[&str] = &[r#"
+const SCHEMA: &[&str] = &[
+    r#"
 CREATE TABLE messages (
     account       TEXT NOT NULL,
     id            TEXT NOT NULL,
@@ -100,7 +101,19 @@ CREATE TABLE commitments (
     closed_at   TEXT
 );
 CREATE INDEX commitments_open ON commitments (status, due_at);
-"#];
+"#,
+    r#"
+-- Version 2: sender rules may file mail as any filed kind, not only Noise or Digest.
+CREATE TABLE sender_rules_v2 (
+    pattern     TEXT PRIMARY KEY,
+    rule        TEXT NOT NULL CHECK (rule IN ('noise', 'digest', 'finance', 'order', 'act', 'never_automate', 'screened_in', 'screened_out')),
+    created_at  TEXT NOT NULL
+);
+INSERT INTO sender_rules_v2 (pattern, rule, created_at) SELECT pattern, rule, created_at FROM sender_rules;
+DROP TABLE sender_rules;
+ALTER TABLE sender_rules_v2 RENAME TO sender_rules;
+"#,
+];
 
 /// One message's header copy, as the history import writes it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -422,6 +435,7 @@ impl Store {
         account: &str,
         thread_id: &str,
         decision: &str,
+        source: &str,
         rows: &[(String, serde_json::Value)],
     ) -> Result<Vec<i64>, &'static str> {
         let tx = self.conn.transaction().map_err(failed)?;
@@ -431,7 +445,7 @@ impl Store {
             let mut put = tx
                 .prepare_cached(
                     "INSERT INTO decisions (account, thread_id, message_id, decision, detail, source, decided_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'you', ?6)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(failed)?;
             for (message, detail) in rows {
@@ -441,6 +455,7 @@ impl Store {
                     message,
                     decision,
                     detail.to_string(),
+                    source,
                     at
                 ])
                 .map_err(failed)?;
@@ -449,6 +464,46 @@ impl Store {
         }
         tx.commit().map_err(failed)?;
         Ok(ids)
+    }
+
+    /// Every sender rule, by pattern: `(pattern, rule)`.
+    pub(crate) fn rules(&self) -> Result<Vec<(String, String)>, &'static str> {
+        self.conn
+            .prepare_cached("SELECT pattern, rule FROM sender_rules ORDER BY pattern")
+            .map_err(failed)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Sets a sender's rule, or removes it with `None`; answers the rule it had before.
+    pub(crate) fn set_rule(
+        &self,
+        pattern: &str,
+        rule: Option<&str>,
+    ) -> Result<Option<String>, &'static str> {
+        let prior: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT rule FROM sender_rules WHERE pattern = ?1",
+                params![pattern],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        match rule {
+            Some(rule) => self.conn.execute(
+                "INSERT INTO sender_rules (pattern, rule, created_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (pattern) DO UPDATE SET rule = excluded.rule, created_at = excluded.created_at",
+                params![pattern, rule, now()],
+            ),
+            None => self
+                .conn
+                .execute("DELETE FROM sender_rules WHERE pattern = ?1", params![pattern]),
+        }
+        .map_err(failed)?;
+        Ok(prior)
     }
 
     /// The decisions with these ids that exist, in id order.
@@ -551,6 +606,44 @@ mod tests {
             .unwrap();
         drop(conn);
         assert_eq!(Store::open_at(&path).err(), Some("triage_store_newer"));
+    }
+
+    #[test]
+    fn a_version_one_store_keeps_its_rules_and_takes_the_new_kinds() {
+        let path = scratch("v1");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO sender_rules (pattern, rule, created_at) VALUES ('a@x.org', 'digest', 'then')",
+                [],
+            )
+            .unwrap();
+        }
+        let store = Store::open_at(&path).unwrap();
+        assert_eq!(store.version().unwrap(), SCHEMA.len());
+        assert_eq!(
+            store.rules().unwrap(),
+            [("a@x.org".to_owned(), "digest".to_owned())]
+        );
+        assert_eq!(
+            store.set_rule("@bank.example", Some("finance")).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.set_rule("a@x.org", Some("noise")).unwrap(),
+            Some("digest".into())
+        );
+        assert_eq!(
+            store.set_rule("a@x.org", None).unwrap(),
+            Some("noise".into())
+        );
+        assert_eq!(
+            store.rules().unwrap(),
+            [("@bank.example".to_owned(), "finance".to_owned())]
+        );
+        assert!(store.set_rule("b@x.org", Some("sometimes")).is_err());
     }
 
     #[test]

@@ -1295,6 +1295,8 @@ export const reader = {
   bodyText: () => body().text,
   /** The message came from a mailing list (it offers an unsubscribe). */
   listMail: computed(() => unsubscribe().available === true),
+  /** The open message's unsubscribe offer, as its List-Unsubscribe headers made it. */
+  unsubscribeInfo: () => unsubscribe(),
   /** A line on the window's status (MailAccount.fail). */
   notice: (text: string) => note(text),
   suggestions: () => suggestions(),

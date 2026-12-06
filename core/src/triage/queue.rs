@@ -19,6 +19,11 @@
 //! - `undo {accountId, decisionIds}` puts those messages back as they were: in the Inbox, with their
 //!   read state, categories and flag. Answers `{succeededIds, failedIds, error}`.
 //!
+//! - Sender rules: a conversation whose newest sender (address, else `@domain`) has a filing rule
+//!   (`noise`, `digest`, `finance`, `order`) is not in `conversations` but in `ruled`, with its
+//!   `rule`; the app files it with `decide {…, source: "rule"}`. `rule {pattern, rule}` sets or
+//!   (`rule: null`) removes a rule and answers the one it replaced; `rules {}` lists them.
+//!
 //! Skip is not a decision: the screen moves on and nothing is recorded.
 //!
 //! Only Microsoft 365 accounts for now.
@@ -193,11 +198,24 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
     }
     let copies: Vec<_> = summaries.iter().filter_map(message).collect();
     Store::open()?.put_messages(account, "inbox", &copies)?;
-    let list = conversations(&summaries, oldest_first);
+
+    let store = Store::open()?;
+    let rules = store.rules()?;
+    let (list, ruled): (Vec<Value>, Vec<Value>) = conversations(&summaries, oldest_first)
+        .into_iter()
+        .map(|mut c| {
+            let sender = c["from"]["email"].as_str().unwrap_or_default().to_owned();
+            if let Some(rule) = rule_for(&rules, &sender).filter(|r| FILING.contains(r)) {
+                c["rule"] = json!(rule);
+            }
+            c
+        })
+        .partition(|c| c["rule"].is_null());
     Ok(json!({
         "total": list.len(),
         "complete": complete,
         "conversations": list,
+        "ruled": ruled,
         "deadlines": deadlines(),
     }))
 }
@@ -330,7 +348,17 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
-    let map = only(params, &["accountId", "threadId", "ids", "decision", "due"])?;
+    let map = only(
+        params,
+        &["accountId", "threadId", "ids", "decision", "due", "source"],
+    )?;
+    // `rule`: the decision a sender rule made, which the app applies for you.
+    let source = match map.get("source").and_then(Value::as_str) {
+        None if map.get("source").is_none_or(Value::is_null) => "you",
+        Some("you") => "you",
+        Some("rule") => "rule",
+        _ => return Err(INVALID),
+    };
     let account = account(&map)?.to_owned();
     let thread = map
         .get("threadId")
@@ -389,7 +417,7 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         .iter()
         .map(|id| (id.clone(), details.remove(id).unwrap_or_default()))
         .collect();
-    let decision_ids = store.record(&account, &thread, decision, &rows)?;
+    let decision_ids = store.record(&account, &thread, decision, source, &rows)?;
     Ok(json!({
         "decisionIds": decision_ids,
         "succeededIds": succeeded,
@@ -549,7 +577,7 @@ pub(super) async fn replied(params: &Value) -> Result<Value, &'static str> {
         .into_iter()
         .filter(|(id, _)| succeeded.contains(id))
         .collect();
-    let decision_ids = store.record(&account, &thread, "reply", &kept)?;
+    let decision_ids = store.record(&account, &thread, "reply", "you", &kept)?;
     let mut answer = json!({
         "succeededIds": succeeded, "failedIds": reply["failedIds"], "decisionIds": decision_ids,
         "sentId": null, "followUp": "none", "error": reply["error"],
@@ -601,6 +629,78 @@ pub(super) async fn replied(params: &Value) -> Result<Value, &'static str> {
         json!("failed")
     };
     Ok(answer)
+}
+
+/// The sender rules that file a conversation without you, as decisions of the same name.
+const FILING: [&str; 4] = ["noise", "digest", "finance", "order"];
+/// Every rule a sender can be given.
+const RULES: [&str; 8] = [
+    "noise",
+    "digest",
+    "finance",
+    "order",
+    "act",
+    "never_automate",
+    "screened_in",
+    "screened_out",
+];
+
+/// A rule's pattern: a whole address, or `@domain` for everyone at a domain, in lower case.
+fn pattern(value: &str) -> Option<String> {
+    let value = value.trim().to_lowercase();
+    let (local, domain) = value.split_once('@')?;
+    let fine = |part: &str| {
+        !part.is_empty()
+            && !part.contains('@')
+            && !part.chars().any(|c| c.is_whitespace() || c.is_control())
+    };
+    (fine(domain)
+        && domain.contains('.')
+        && (local.is_empty() || fine(local))
+        && value.len() <= 254)
+        .then_some(value)
+}
+
+/// The rule for a sender: their address's own, else their domain's.
+pub(super) fn rule_for<'a>(rules: &'a [(String, String)], sender: &str) -> Option<&'a str> {
+    let sender = sender.trim().to_lowercase();
+    let domain = sender.rsplit_once('@').map(|(_, d)| format!("@{d}"))?;
+    let find = |key: &str| {
+        rules
+            .iter()
+            .find(|(p, _)| p == key)
+            .map(|(_, r)| r.as_str())
+    };
+    find(&sender).or_else(|| find(&domain))
+}
+
+/// `rule {pattern, rule}` sets the rule for an address or `@domain` (`rule: null` removes it);
+/// answers `{pattern, rule, prior}`, `prior` being the rule it replaced.
+pub(super) fn rule(params: &Value) -> Result<Value, &'static str> {
+    let map = only(params, &["pattern", "rule"])?;
+    let pattern = map
+        .get("pattern")
+        .and_then(Value::as_str)
+        .and_then(pattern)
+        .ok_or(INVALID)?;
+    let rule = match map.get("rule") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(rule)) if RULES.contains(&rule.as_str()) => Some(rule.as_str()),
+        Some(_) => return Err(INVALID),
+    };
+    let prior = Store::open()?.set_rule(&pattern, rule)?;
+    Ok(json!({"pattern": pattern, "rule": rule, "prior": prior}))
+}
+
+/// `rules {}`: every sender rule, `{rules: [{pattern, rule}]}`.
+pub(super) fn rules(params: &Value) -> Result<Value, &'static str> {
+    only(params, &[])?;
+    let rules: Vec<Value> = Store::open()?
+        .rules()?
+        .into_iter()
+        .map(|(pattern, rule)| json!({"pattern": pattern, "rule": rule}))
+        .collect();
+    Ok(json!({"rules": rules}))
 }
 
 /// `conversation {accountId, threadId}`: the messages of a conversation the store holds (the
@@ -792,6 +892,7 @@ mod tests {
                 account,
                 "t1",
                 "noise",
+                "you",
                 &[("a".into(), json!({"prior": {}})), ("b".into(), json!({}))],
             )
             .unwrap();
@@ -890,5 +991,22 @@ mod tests {
             .map(|(f, m)| (f.as_str(), m.id.as_str()))
             .collect();
         assert_eq!(seen, [("sent", "mine"), ("inbox", "new")]);
+    }
+
+    #[test]
+    fn a_sender_rule_is_found_by_address_before_domain_and_patterns_are_checked() {
+        let rules = vec![
+            ("@shop.example".to_owned(), "order".to_owned()),
+            ("news@shop.example".to_owned(), "noise".to_owned()),
+        ];
+        assert_eq!(rule_for(&rules, "News@Shop.example"), Some("noise"));
+        assert_eq!(rule_for(&rules, "orders@shop.example"), Some("order"));
+        assert_eq!(rule_for(&rules, "orders@other.example"), None);
+        assert_eq!(rule_for(&rules, ""), None);
+        assert_eq!(pattern(" A@B.example "), Some("a@b.example".into()));
+        assert_eq!(pattern("@b.example"), Some("@b.example".into()));
+        for bad in ["b.example", "a@b", "a b@c.example", "a@@c.example", "@", ""] {
+            assert_eq!(pattern(bad), None, "{bad}");
+        }
     }
 }

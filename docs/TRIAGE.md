@@ -745,9 +745,24 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   being written is kept while the app runs, per conversation.
 - Travel and Orders show on every conversation for now; showing them only
   when a message looks like one comes with the learning (phase 3).
-- Not yet: earlier messages of the conversation, AI reply suggestions, voice,
-  Delegate, Priority and the client list, Unsubscribe + Noise forever,
-  Accept/Decline, TLDR, Screener, sender rules.
+- **Sender rules**: *Always...* replaces the row with "Always file mail from
+  [this address | anyone at this domain] as Noise / Digest / Finance / Orders";
+  choosing one saves the rule (`triage.rule {pattern, rule}`; the pattern is the
+  address, or `@domain`) and files the conversation now. Undo takes back both,
+  restoring any rule it replaced. When a queue is read, conversations whose
+  newest sender has a rule (address first, else domain) come back apart
+  (`ruled`) and are filed straight away as `decide {…, source: "rule"}`; a line
+  says "Filed by your rules: N" with an Undo that puts them all back for this
+  run. *Rules* in the title bar lists every rule, each with Remove (which
+  changes nothing already filed). The store's `sender_rules` table took the new
+  kinds in schema version 2.
+- **Unsubscribe + Noise** shows when the newest message offers a one-click
+  unsubscribe (RFC 8058 `List-Unsubscribe-Post`): it posts it through
+  `public.unsubscribe` and does *Always Noise* for the address. Lists that only
+  offer an email or a web page get no button (decided: web one-click only, never
+  an email); *Always... Noise* still files their mail.
+- Not yet: AI reply suggestions, voice, Delegate, Priority and the client list,
+  Accept/Decline, TLDR, Screener.
 
 ### Privacy
 
