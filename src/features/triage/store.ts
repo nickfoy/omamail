@@ -80,6 +80,19 @@ export interface Pile {
   conversations: Conversation[];
 }
 
+/** A pile's conversations under their sender's domain, the biggest group first, then by domain. */
+export function byDomain(conversations: Conversation[]): { domain: string; conversations: Conversation[] }[] {
+  const groups = new Map<string, Conversation[]>();
+  for (const c of conversations) {
+    const email = (c.from?.email ?? "").trim().toLowerCase();
+    const domain = email.includes("@") ? email.slice(email.lastIndexOf("@") + 1) : "(no address)";
+    groups.set(domain, [...(groups.get(domain) ?? []), c]);
+  }
+  return [...groups.entries()]
+    .map(([domain, list]) => ({ domain, conversations: list }))
+    .sort((a, b) => b.conversations.length - a.conversations.length || a.domain.localeCompare(b.domain));
+}
+
 export interface Suggestion {
   decision: string;
   confidence: number | null;
@@ -662,6 +675,19 @@ export const triage = {
     if (!pile) return;
     const group = ++groupSerial;
     for (const c of pile.conversations) decideOn(accountId, c, decision, undefined, undefined, group);
+  },
+  /** Applies some of a pile (one domain's) as suggested; one Undo takes them all back. */
+  acceptSome(decision: Decision, conversations: Conversation[]) {
+    const accountId = untracked(() => accountIdSignal());
+    const group = ++groupSerial;
+    for (const c of conversations) decideOn(accountId, c, decision, undefined, undefined, group);
+  },
+  /** Takes several conversations out of their pile to Needs you. */
+  unpileSome(conversations: Conversation[]) {
+    const accountId = untracked(() => accountIdSignal());
+    const next = { ...untracked(() => unpiledSignal()) };
+    for (const c of conversations) next[`${accountId}\n${c.threadId}`] = true;
+    unpiledSignal.set(next);
   },
   /** Applies one conversation of a pile as suggested. */
   acceptOne(conversation: Conversation) {

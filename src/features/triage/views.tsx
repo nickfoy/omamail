@@ -10,7 +10,7 @@ import {
   orderSections, pretriage, replayAt, STATUS_WORDS,
   type AutomationSetting, type DigestEntry, type DigestStory, type DigestTopic, type Filed, type OrderLine,
 } from "./pretriage";
-import { triage, type Conversation, type Pile } from "./store";
+import { byDomain, triage, type Conversation, type Pile } from "./store";
 
 const NAMES: Record<string, string> = {
   done: "Done", noise: "Noise", digest: "Digest", know: "Know", order: "Orders", finance: "Finance", travel: "Travel",
@@ -63,19 +63,41 @@ export function Piles(props: { accountId: string; piles: Pile[] }) {
                 />
               </View>
               <If when={open() === p().decision}>
-                <View class="pb-2">
-                  <Each of={p().conversations} key={(c: Conversation) => c.threadId}>
-                    {(c: () => Conversation) => (
-                      <View testID={`triage-pile-row-${c().threadId}`} class="flex-row items-center gap-3 py-1 pl-4">
-                        <View class="flex-1">
-                          <Text class={TEXT.captionStrong}>{`${who(c().from)} · ${percent(c().suggestion?.confidence)}`}</Text>
-                          <Text class={TEXT.body}>{c().subject || "(no subject)"}</Text>
-                          <If when={(c().suggestion?.reason ?? "") !== ""}>
-                            <Text class={TEXT.caption}>{c().suggestion!.reason}</Text>
-                          </If>
+                <View class="pb-2 gap-2">
+                  <Each of={byDomain(p().conversations)} key={(g: { domain: string; conversations: Conversation[] }) => g.domain}>
+                    {(g: () => { domain: string; conversations: Conversation[] }) => (
+                      <View testID={`triage-pile-domain-${g().domain}`} class="pl-4">
+                        <View class={cx("flex-row items-center gap-3 py-1 border-b", LINE.divider)}>
+                          <Text class={cx(TEXT.captionStrong, "flex-1")}>{`${g().domain} (${g().conversations.length})`}</Text>
+                          <Button
+                            testID={`triage-pile-domain-out-${g().domain}`}
+                            size="small"
+                            variant="ghost"
+                            label="Not these"
+                            onPress={() => triage.unpileSome(g().conversations)}
+                          />
+                          <Button
+                            testID={`triage-pile-domain-accept-${g().domain}`}
+                            size="small"
+                            label={`Accept ${g().conversations.length}`}
+                            onPress={() => triage.acceptSome(p().decision, g().conversations)}
+                          />
                         </View>
-                        <Button testID={`triage-pile-out-${c().threadId}`} size="small" variant="ghost" label="Not this" onPress={() => triage.unpile(c())} />
-                        <Button testID={`triage-pile-one-${c().threadId}`} size="small" label={name(p().decision)} onPress={() => triage.acceptOne(c())} />
+                        <Each of={g().conversations} key={(c: Conversation) => c.threadId}>
+                          {(c: () => Conversation) => (
+                            <View testID={`triage-pile-row-${c().threadId}`} class="flex-row items-center gap-3 py-1 pl-4">
+                              <View class="flex-1">
+                                <Text class={TEXT.captionStrong}>{`${who(c().from)} · ${percent(c().suggestion?.confidence)}`}</Text>
+                                <Text class={TEXT.body}>{c().subject || "(no subject)"}</Text>
+                                <If when={(c().suggestion?.reason ?? "") !== ""}>
+                                  <Text class={TEXT.caption}>{c().suggestion!.reason}</Text>
+                                </If>
+                              </View>
+                              <Button testID={`triage-pile-out-${c().threadId}`} size="small" variant="ghost" label="Not this" onPress={() => triage.unpile(c())} />
+                              <Button testID={`triage-pile-one-${c().threadId}`} size="small" label={name(p().decision)} onPress={() => triage.acceptOne(c())} />
+                            </View>
+                          )}
+                        </Each>
                       </View>
                     )}
                   </Each>

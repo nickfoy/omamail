@@ -528,7 +528,8 @@ Skip               —          —       —           never automated
 - **Never automated:** new senders (the Screener comes first), clients, *Never
   automate* senders, new mail in a watched conversation, and exceptions.
 - **The Triage view** runs Screener, then *Confirm piles* (Accept all, Review,
-  *Not this*, *One at a time instead*), then Needs you. One Undo takes back a
+  *Not this*, *One at a time instead*), then Needs you. Review groups a pile by
+  sender domain, largest first, each with *Accept* and *Not these*. One Undo takes back a
   whole Accept all. Exceptions and watched mail show a red line above the TLDR.
 - **Settings** (*Rules & automation*): per decision, *Pile from* and *Automatic
   above* (steps of 1%) and an Automatic switch, each with what it would have

@@ -599,3 +599,17 @@ test("triage Digest shows stories by topic, and votes teach what comes first", a
     digestId: 7, item: 0, vote: "down", on: true, topic: "AI", sources: ["batch@news.example"],
   });
 });
+
+test("triage groups a pile's review by sender domain, and accepts one domain at a time", async () => {
+  const { app, calls } = await start({ piles: true }, "id:triage-piles");
+  await app.press("id:triage-pile-review-noise");
+  await app.waitFor("text:example.com (2)");
+  await app.press("id:triage-pile-domain-accept-example.com");
+  await app.waitFor("text:Subject 1");
+  expect(calls.filter((c) => c.method === "triage.decide").map((c) => c.params.threadId)).toEqual(["t2", "t4"]);
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitFor("id:triage-piles");
+  await settle();
+  expect(calls.filter((c) => c.method === "triage.undo").length).toBe(2);
+});

@@ -42,3 +42,10 @@ test("orders are arriving, delivered this week, or receipts", () => {
     ["Arriving", 1], ["Delivered this week", 1], ["Receipts and earlier orders", 2],
   ]);
 });
+
+test("a pile groups by sender domain, biggest first", async () => {
+  const { byDomain } = await import("./store");
+  const c = (id: string, email: string) => ({ threadId: id, from: { email } }) as any;
+  const groups = byDomain([c("1", "a@x.com"), c("2", "B@Y.com"), c("3", "c@y.com"), c("4", "")]);
+  expect(groups.map((g) => [g.domain, g.conversations.length])).toEqual([["y.com", 2], ["(no address)", 1], ["x.com", 1]]);
+});
