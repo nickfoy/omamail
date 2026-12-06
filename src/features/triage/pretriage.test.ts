@@ -1,0 +1,44 @@
+import { expect, test } from "nsh/test";
+import { digestDue, orderSections, parseDigest, rankTopics, replayAt, type OrderLine } from "./pretriage";
+
+const item = (links: string[]) => ({
+  accountId: "a", messageId: "m", threadId: "t", from: { name: "N" }, subject: "S", date: null, text: "x", links,
+});
+
+test("a Digest keeps only stories from real newsletters and links they held", () => {
+  const output = 'ok {"topics": [{"name": "AI", "stories": [' +
+    '{"title": "Real", "summary": "Two  lines.", "from": [0, 0, 5], "links": ["https://a.example/1", "https://evil.example/x"]},' +
+    '{"title": "Nowhere", "summary": "", "from": [9], "links": []}]}, {"name": "Empty", "stories": []}]}';
+  const topics = parseDigest(output, [item(["https://a.example/1"])]);
+  expect(topics).toEqual([{ name: "AI", stories: [{ title: "Real", summary: "Two lines.", from: [0], links: ["https://a.example/1"] }] }]);
+  expect(parseDigest("no json", [])).toBe(null);
+});
+
+test("liked topics come first, the rest keep their order", () => {
+  const t = (name: string) => ({ name, stories: [] });
+  expect(rankTopics([t("A"), t("B"), t("C")], { C: 2, A: -1 }).map((x) => x.name)).toEqual(["C", "B", "A"]);
+});
+
+test("the Digest is due once a day after its time", () => {
+  const at = new Date(2026, 11, 6, 17, 31);
+  expect(digestDue(new Date(2026, 11, 6, 17, 0), null)).toBe(false);
+  expect(digestDue(at, null)).toBe(true);
+  expect(digestDue(at, new Date(2026, 11, 6, 17, 30, 30).toISOString())).toBe(false);
+  expect(digestDue(at, new Date(2026, 11, 5, 17, 30).toISOString())).toBe(true);
+});
+
+test("a threshold's replay counts what is at or above it", () => {
+  const replay = { total: 10, samples: 40, byConfidence: [[70, 4, 1], [90, 5, 0]] as [number, number, number][] };
+  expect(replayAt(replay, 0.9)).toEqual([5, 0]);
+  expect(replayAt(replay, 0.7)).toEqual([9, 1]);
+  expect(replayAt(null, 0.7)).toEqual([0, 0]);
+});
+
+test("orders are arriving, delivered this week, or receipts", () => {
+  const now = new Date("2026-12-06T12:00:00Z");
+  const o = (status: OrderLine["status"], date: string) => ({ status, date } as OrderLine);
+  const list = [o("shipped", "2026-12-05"), o("delivered", "2026-12-04"), o("delivered", "2026-11-01"), o("receipt", "2026-12-01")];
+  expect(orderSections(list, now).map((s) => [s.title, s.orders.length])).toEqual([
+    ["Arriving", 1], ["Delivered this week", 1], ["Receipts and earlier orders", 2],
+  ]);
+});

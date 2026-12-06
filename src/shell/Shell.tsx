@@ -18,7 +18,7 @@ import { MessageList } from "../features/list";
 import { MailboxSidebar, MailboxTabs, mailboxStore } from "../features/mailbox";
 import { Reader } from "../features/reader";
 import { SettingsPage, settings } from "../features/settings";
-import { TriagePage } from "../features/triage";
+import { startRunner, TriagePage } from "../features/triage";
 import { keyReport, registerCommand } from "../keys/commands";
 import { keyContext, mouseBack, useKeyRouter } from "../keys/router";
 import { isApple } from "../keys/labels";
@@ -62,6 +62,8 @@ export function Shell(props: ShellProps) {
     // A Qt-era plugin user's SUPER+SHIFT+E and mailto: default still point
     // at the old plugin; this app takes them over once (Linux only).
     migrateLegacyMailClient();
+    // Pre-triage and the Daily Digest run while the app does (docs/TRIAGE.md).
+    startRunner();
   }
   if (props.updates !== false) checkForUpdatesQuietly();
 

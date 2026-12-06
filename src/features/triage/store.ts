@@ -62,6 +62,22 @@ export interface Conversation {
   screen?: boolean;
   /** What learning suggests: `confidence` is measured, null until there is enough history. */
   suggestion?: Suggestion | null;
+  /** Pre-triage: filed without you (`auto`), waiting in its pile, or one at a time. */
+  band?: "auto" | "pile" | "you";
+  /** A problem that always reaches you: "Travel cancelled", "Delivery problem", ... */
+  exception?: string | null;
+  /** New mail in a conversation you watch. */
+  watched?: boolean;
+  /** New mail in a trip's conversation. */
+  trip?: boolean;
+}
+
+/** The filing decisions that have piles, in the order the piles are shown. */
+export const PILES: Decision[] = ["noise", "digest", "order", "finance", "know", "travel", "watch"];
+
+export interface Pile {
+  decision: Decision;
+  conversations: Conversation[];
 }
 
 export interface Suggestion {
@@ -155,6 +171,8 @@ interface Step {
   sendId?: string;
   /** The decision's rows, once the backend has answered. */
   decisionIds: Promise<number[]>;
+  /** Steps taken by one press (a pile's Accept all) share a group, and Undo takes them back together. */
+  group?: number;
 }
 
 const EMPTY: Queue = { state: "loading", error: "", conversations: [], complete: true, deadlines: [], at: 0 };
@@ -167,6 +185,11 @@ const undoSignal = signal<Step[]>([]);
 const ruleRunsSignal = signal<Record<string, RuleRun>>({});
 /** Mailboxes whose new senders were left for later on this run. */
 const screenLaterSignal = signal<Record<string, true>>({});
+/** Mailboxes whose piles are left for later: their conversations join Needs you. */
+const pilesLaterSignal = signal<Record<string, true>>({});
+/** Conversations taken out of their pile ("Not this"): they wait in Needs you. */
+const unpiledSignal = signal<Record<string, true>>({});
+let groupSerial = 0;
 export type ScreenAnswer = "yes" | "client" | "digest" | "no";
 const suggestionsSignal = signal<{ state: "idle" | "loading" | "ready"; list: ClientSuggestion[] }>({ state: "idle", list: [] });
 /** Client domains you said no to; kept in the app's settings (`triage.json`). */
@@ -364,6 +387,7 @@ async function loadRules() {
  * and comes back if Outlook refuses the change. */
 function decideOn(
   accountId: string, conversation: Conversation, decision: Decision, due?: string, rule?: Promise<Step["rule"]>,
+  group?: number,
 ): Step {
   const q = untracked(() => queueOf(accountId));
   const at = Math.max(0, q.conversations.findIndex((c) => c.threadId === conversation.threadId));
@@ -374,7 +398,7 @@ function decideOn(
     ...(shown ? { suggested: shown.decision, confidence: shown.confidence } : {}),
   });
   const step: Step = {
-    accountId, conversation, at, kind: decision,
+    accountId, conversation, at, kind: decision, group,
     decisionIds: request.then((r) => r.decisionIds ?? [], () => []),
   };
   batch(() => {
@@ -619,6 +643,42 @@ export const triage = {
     await loadClients();
   },
 
+  /** A mailbox's piles: confident filing suggestions waiting for Accept all, unless left for later. */
+  piles(accountId: string): Pile[] {
+    if (pilesLaterSignal()[accountId]) return [];
+    const out = unpiledSignal();
+    const waiting = queueOf(accountId).conversations.filter(
+      (c) => c.band === "pile" && c.screen !== true && !out[`${accountId}\n${c.threadId}`],
+    );
+    return PILES.map((decision) => ({
+      decision,
+      conversations: waiting.filter((c) => c.suggestion?.decision === decision),
+    })).filter((p) => p.conversations.length > 0);
+  },
+  /** Applies a whole pile; one Undo takes it all back. */
+  acceptPile(decision: Decision) {
+    const accountId = untracked(() => accountIdSignal());
+    const pile = untracked(() => triage.piles(accountId)).find((p) => p.decision === decision);
+    if (!pile) return;
+    const group = ++groupSerial;
+    for (const c of pile.conversations) decideOn(accountId, c, decision, undefined, undefined, group);
+  },
+  /** Applies one conversation of a pile as suggested. */
+  acceptOne(conversation: Conversation) {
+    const decision = conversation.suggestion?.decision as Decision | undefined;
+    if (!decision || !PILES.includes(decision)) return;
+    decideOn(untracked(() => accountIdSignal()), conversation, decision);
+  },
+  /** Takes a conversation out of its pile: it waits in Needs you, and your decision there teaches the model. */
+  unpile(conversation: Conversation) {
+    const key = `${untracked(() => accountIdSignal())}\n${conversation.threadId}`;
+    unpiledSignal.set({ ...untracked(() => unpiledSignal()), [key]: true });
+  },
+  /** Leaves this mailbox's piles for later: their conversations join Needs you one at a time. */
+  pilesLater(accountId: string) {
+    pilesLaterSignal.set({ ...untracked(() => pilesLaterSignal()), [accountId]: true });
+  },
+
   /** The new senders waiting to be screened in a mailbox, unless left for later. */
   screening(accountId: string): Conversation[] {
     if (screenLaterSignal()[accountId]) return [];
@@ -807,9 +867,17 @@ export const triage = {
    * conversation returns to the front of its queue. */
   async undo() {
     const steps = untracked(() => undoSignal());
-    const step = steps[steps.length - 1];
-    if (!step) return;
-    undoSignal.set(steps.slice(0, -1));
+    const last = steps[steps.length - 1];
+    if (!last) return;
+    let from = steps.length - 1;
+    while (last.group !== undefined && from > 0 && steps[from - 1].group === last.group) from -= 1;
+    undoSignal.set(steps.slice(0, from));
+    await Promise.all(steps.slice(from).reverse().map((step) => undoStep(step)));
+  },
+};
+
+async function undoStep(step: Step) {
+  {
     if (step.kind === "reply") {
       // Only the outbox can take a reply back, and only within its undo window.
       if (step.sendId && undoInlineReply(step.accountId, step.sendId)) returned(step.sendId, "cancelled");
@@ -839,8 +907,8 @@ export const triage = {
     } catch (error) {
       toast({ kind: "error", title: "Undo did not reach Outlook", description: message(error) });
     }
-  },
-};
+  }
+}
 
 function draftKey(accountId: string, conversation: Conversation): string {
   return `${accountId}\n${conversation.threadId}`;

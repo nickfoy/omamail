@@ -17,7 +17,19 @@ import {
   mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type ClientSuggestion, type Invitation, type Order, type Suggestion, type Rule, type SenderRule, type ThreadMessage, senderPattern,
 } from "./store";
 
+import { pretriage, type TriageView } from "./pretriage";
+import { AutoTriaged, Automation, Digest, Orders, Piles } from "./views";
+
 export { triage } from "./store";
+export { startRunner } from "./pretriage";
+
+const VIEWS: { value: TriageView; label: string }[] = [
+  { value: "triage", label: "Triage" },
+  { value: "digest", label: "Digest" },
+  { value: "orders", label: "Orders" },
+  { value: "auto", label: "Auto-triaged" },
+  { value: "settings", label: "Rules & automation" },
+];
 
 const ORDERS = [
   { value: "priority", label: "Priority" },
@@ -637,6 +649,8 @@ function RulesPane() {
   return (
     <Scroll testID="triage-rules" class="flex-1">
       <View class="px-6 py-4 gap-3">
+        <Automation />
+        <View class="pt-4" />
         <ClientsSection />
         <Text class={cx(TEXT.title, "pt-4")}>Sender rules</Text>
         <Text class={TEXT.caption}>
@@ -706,12 +720,20 @@ function Body() {
       <If when={q().state === "ready" && triage.screening(triage.accountId()).length > 0}>
         <Screener accountId={triage.accountId()} waiting={triage.screening(triage.accountId())} />
       </If>
-      <If when={q().state === "ready" && total() > 0 && triage.current() !== null && triage.screening(triage.accountId()).length === 0}>
+      <If when={q().state === "ready" && triage.screening(triage.accountId()).length === 0 && triage.piles(triage.accountId()).length > 0}>
+        <Piles accountId={triage.accountId()} piles={triage.piles(triage.accountId())} />
+      </If>
+      <If when={q().state === "ready" && total() > 0 && triage.current() !== null && triage.screening(triage.accountId()).length === 0 && triage.piles(triage.accountId()).length === 0}>
         <View class={cx("px-6 pt-4 pb-3 gap-3 border-b", LINE.divider)}>
           <Header
             conversation={triage.current()!}
             position={`${total()} waiting${q().complete ? "" : " (newest 1,000 of this Inbox)"}`}
           />
+          <If when={!!triage.current()!.exception || triage.current()!.watched === true}>
+            <Text testID="triage-attention" class={cx(TYPE.sm, TEXT.danger)}>
+              {triage.current()!.exception ?? "New mail in a conversation you watch"}
+            </Text>
+          </If>
           <Tldr conversation={triage.current()!} />
           <Earlier conversation={triage.current()!} />
           <Decisions conversation={triage.current()!} deadlines={q().deadlines} />
@@ -724,24 +746,32 @@ function Body() {
 
 export function TriagePage() {
   void triage.start();
-  const showRules = signal(false);
   const accounts = () => triageAccounts(app.accounts());
   return (
     <View testID="triage-page" class="flex-1 bg-background">
       <View class={cx("flex-row items-center gap-3 px-6 py-3 border-b", LINE.divider)}>
-        <Text class={cx(TEXT.title, "flex-1")}>Triage</Text>
-        <SegmentedControl
-          label="Order"
-          options={ORDERS}
-          value={triage.order()}
-          onChange={(order: Order) => triage.setOrder(order)}
-        />
-        <Button
-          testID="triage-rules-open"
-          variant="ghost"
-          label={showRules() ? "Back to Triage" : "Rules & clients"}
-          onPress={() => showRules.set(!showRules())}
-        />
+        <Tabs
+          value={pretriage.view()}
+          variant="segmented"
+          size="small"
+          accessibilityLabel="Triage views"
+          onChange={(e) => pretriage.setView(e.value as TriageView)}
+        >
+          <Each of={VIEWS} key={(v: { value: TriageView; label: string }) => v.value}>
+            {(v: () => { value: TriageView; label: string }) => (
+              <Tab testID={`triage-view-${v().value}`} value={v().value} label={v().label} />
+            )}
+          </Each>
+        </Tabs>
+        <View class="flex-1" />
+        <If when={pretriage.view() === "triage"}>
+          <SegmentedControl
+            label="Order"
+            options={ORDERS}
+            value={triage.order()}
+            onChange={(order: Order) => triage.setOrder(order)}
+          />
+        </If>
         <Button testID="triage-undo" label="Undo" disabled={!triage.canUndo()} onPress={() => void triage.undo()} />
         <Button testID="triage-exit" variant="ghost" label="Exit" onPress={() => app.back()} />
       </View>
@@ -755,6 +785,7 @@ export function TriagePage() {
           />
         }
       >
+        <If when={pretriage.view() === "triage"}>
         <View class={cx("flex-row px-6 py-2 border-b", LINE.divider)}>
           <Tabs
             value={triage.accountId()}
@@ -774,8 +805,21 @@ export function TriagePage() {
             </Each>
           </Tabs>
         </View>
-        <If when={showRules()} else={<Body />}>
+        </If>
+        <If when={pretriage.view() === "triage"}>
+          <Body />
+        </If>
+        <If when={pretriage.view() === "settings"}>
           <RulesPane />
+        </If>
+        <If when={pretriage.view() === "digest"}>
+          <Digest />
+        </If>
+        <If when={pretriage.view() === "orders"}>
+          <Orders />
+        </If>
+        <If when={pretriage.view() === "auto"}>
+          <AutoTriaged />
         </If>
       </If>
     </View>

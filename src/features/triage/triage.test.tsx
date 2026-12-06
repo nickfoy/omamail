@@ -28,6 +28,21 @@ type Options = {
   delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean; ai?: boolean;
   /** Learning's suggestion for the first conversation, and how sure it is. */
   suggest?: number;
+  /** Conversations 2 and 4 wait in the Noise pile. */
+  piles?: boolean;
+};
+
+const PILED = { decision: "noise", confidence: 0.85, score: 0.9, reason: "9 of 10 from this sender went unread or to Noise" };
+
+const REPLAY = { total: 50, samples: 400, byConfidence: [[75, 10, 2], [93, 30, 1], [99, 5, 0]] };
+
+const DIGEST = {
+  id: 7, builtAt: "2026-12-05T17:30:00Z", opened: false, votes: [],
+  body: {
+    minutes: 4,
+    sources: [{ name: "The Batch", email: "batch@news.example", accountId: "m365:me@contoso.com", messageId: "d1", subject: "Issue 1" }],
+    topics: [{ name: "AI", stories: [{ title: "A model ships", summary: "It does things.", from: [0], links: ["https://news.example/a"] }] }],
+  },
 };
 
 function backend(calls: { method: string; params: any }[], options: Options = {}) {
@@ -43,7 +58,9 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
               ? [{ ...conversation(1, ["a1", "a2"]), client: params.order === "priority", oldest: new Date(Date.now() - 26 * 3_600_000).toISOString(),
                   suggestion: options.suggest === undefined ? null
                     : { decision: "noise", confidence: options.suggest, score: 0.99, reason: "14 of 15 from this sender went unread or to Noise" } },
-                conversation(2, ["b1"]), { ...conversation(3, ["c1"]), screen: options.screen === true }]
+                { ...conversation(2, ["b1"]), ...(options.piles ? { band: "pile", suggestion: PILED } : {}) },
+                { ...conversation(3, ["c1"]), screen: options.screen === true },
+                ...(options.piles ? [{ ...conversation(4, ["d1"]), band: "pile", suggestion: PILED }] : [])]
               : [];
             const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
               ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
@@ -114,6 +131,34 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: { rules: [{ pattern: "@shop.example", rule: "order" }] } };
           case "public.unsubscribe":
             return { result: { status: 200 } };
+          case "triage.automation":
+            return { result: { days: 30, decisions: [
+              { decision: "noise", automatic: false, autoAt: 0.92, pileAt: 0.7, paused: false, week: { filed: 0, undone: 0 }, replay: REPLAY },
+              { decision: "watch", automatic: false, autoAt: 0.9, pileAt: 0.7, paused: false, week: { filed: 0, undone: 0 }, replay: { total: 0, samples: 3, byConfidence: [] } },
+            ] } };
+          case "triage.setAutomation":
+            return { result: params };
+          case "triage.automated":
+            return { result: { days: 7, conversations: [{
+              accountId: "m365:me@contoso.com", threadId: "f1", decision: "noise", source: "auto", confidence: 0.97,
+              decidedAt: new Date().toISOString(), subject: "Weekly deals", from: { name: "Shop", email: "deals@shop.example" },
+              decisionIds: [31, 32], undone: false,
+            }] } };
+          case "triage.orders":
+            return { result: { orders: [
+              { accountId: "m365:me@contoso.com", threadId: "o1", messageIds: ["o1", "o2"], merchant: "Amazon", orderNo: "203-1", status: "shipped",
+                carrier: "UPS", tracking: "1Z999", amount: "$24.10", expected: "2026-12-09", date: new Date().toISOString(), subject: "Shipped", business: null },
+              { accountId: "m365:me@contoso.com", threadId: "o3", messageIds: ["o3"], merchant: "Uber", orderNo: "", status: "receipt",
+                carrier: "", tracking: "", amount: "$18.00", expected: null, date: "2026-10-01T10:00:00Z", subject: "Your trip receipt", business: null },
+            ] } };
+          case "triage.business":
+            return { result: { business: params.business } };
+          case "triage.digests":
+            return { result: { digests: [DIGEST], interest: {} } };
+          case "triage.digestVote":
+            return { result: params };
+          case "triage.digestOpened":
+            return { result: params };
           case "triage.undo":
             return { result: { succeededIds: ["a1", "a2"], failedIds: [], error: null } };
           default:
@@ -131,12 +176,12 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
   };
 }
 
-async function start(options: Options = {}) {
+async function start(options: Options = {}, first = "text:Subject 1") {
   const calls: { method: string; params: any }[] = [];
   const app = await open("../../../App.tsx", { modules: backend(calls, options), width: 1280, height: 820, platform: "linux" });
   await app.waitFor("id:sidebar-triage");
   await app.press("id:sidebar-triage");
-  await app.waitFor("text:Subject 1");
+  await app.waitFor(first);
   return { app, calls };
 }
 
@@ -332,7 +377,7 @@ test("triage Unsubscribe + Noise posts the list's one-click unsubscribe and adds
 
 test("triage lists the sender rules and removes one", async () => {
   const { app, calls } = await start();
-  await app.press("id:triage-rules-open");
+  await app.press("id:triage-view-settings");
   await app.waitFor("text:Anyone at shop.example");
   await app.press("id:triage-rule-remove-@shop.example");
   await settle();
@@ -366,7 +411,7 @@ test("triage reads the queue in Priority order and shows how long a client has w
 
 test("triage lists the clients, adds one by hand and removes one", async () => {
   const { app, calls } = await start();
-  await app.press("id:triage-rules-open");
+  await app.press("id:triage-view-settings");
   await app.waitFor("id:triage-client-acme.example");
   await app.type("id:triage-client-add-text", "globex.example");
   await app.press("id:triage-client-add");
@@ -458,7 +503,7 @@ test("triage shows Claude's suggestion when learning is unsure", async () => {
 
 test("triage proposes client domains from history, and Not a client is remembered", async () => {
   const { app, calls } = await start();
-  await app.press("id:triage-rules-open");
+  await app.press("id:triage-view-settings");
   await app.waitFor("text:globex.example · you replied in 4 of 5 conversations");
   // A domain already on the list is not proposed.
   expect(app.shows("id:triage-client-suggestion-acme.example")).toBe(false);
@@ -467,4 +512,79 @@ test("triage proposes client domains from history, and Not a client is remembere
   expect(app.shows("id:triage-client-suggestion-globex.example")).toBe(false);
   const saved = calls.find((c) => c.method === "Backend.writeConfig" && c.params.name === "triage.json");
   expect(JSON.parse(saved!.params.text)).toEqual({ notClients: ["globex.example"] });
+});
+
+test("triage shows confident piles before Needs you, Accept all files the pile and one Undo takes it back", async () => {
+  const { app, calls } = await start({ piles: true }, "id:triage-piles");
+  expect(app.shows("text:Noise (2)")).toBe(true);
+  await app.press("id:triage-pile-accept-noise");
+  await app.waitFor("text:Subject 1");
+  const decided = calls.filter((c) => c.method === "triage.decide").map((c) => [c.params.threadId, c.params.decision, c.params.suggested]);
+  expect(decided).toEqual([["t2", "noise", "noise"], ["t4", "noise", "noise"]]);
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitFor("id:triage-piles");
+  await settle();
+  expect(calls.filter((c) => c.method === "triage.undo").length).toBe(2);
+  expect(app.shows("text:Noise (2)")).toBe(true);
+});
+
+test("triage Not this takes a conversation out of its pile to Needs you", async () => {
+  const { app, calls } = await start({ piles: true }, "id:triage-piles");
+  await app.press("id:triage-pile-review-noise");
+  await app.waitFor("id:triage-pile-row-t2");
+  await app.press("id:triage-pile-out-t2");
+  await app.waitFor("text:Noise (1)");
+  await app.press("id:triage-piles-later");
+  await app.waitFor("text:Subject 1");
+  expect(calls.some((c) => c.method === "triage.decide")).toBe(false);
+});
+
+test("triage settings show what each threshold would have done, and Automatic is saved", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-settings");
+  await app.waitFor("id:triage-automation-noise");
+  expect(app.shows("text:Automatic: would have filed 35 of 50 · 1 you'd have changed · Pile: would have filed 45 of 50 · 3 you'd have changed")).toBe(true);
+  expect(app.shows("text:Automatic: learning (3 examples so far) · Pile: learning (3 examples so far)")).toBe(true);
+  await app.press("id:triage-automatic-noise");
+  await settle();
+  const saved = calls.find((c) => c.method === "triage.setAutomation");
+  expect(saved?.params).toEqual({ decision: "noise", automatic: true, autoAt: 0.92, pileAt: 0.7 });
+  await app.press("id:triage-auto-at-noise-up");
+  await settle();
+  expect(calls.filter((c) => c.method === "triage.setAutomation").at(-1)?.params.autoAt).toBe(0.93);
+});
+
+test("triage Auto-triaged lists what was filed without you, with Undo", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-auto");
+  await app.waitFor("text:Weekly deals");
+  await app.press("id:triage-auto-undo-f1");
+  await app.waitFor("text:Back in the Inbox");
+  expect(calls.find((c) => c.method === "triage.undo")?.params).toEqual({ accountId: "m365:me@contoso.com", decisionIds: [31, 32] });
+});
+
+test("triage Orders groups orders by where they are and marks receipts as business", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-orders");
+  await app.waitFor("text:Arriving");
+  expect(app.shows("text:Amazon · 203-1")).toBe(true);
+  expect(app.shows("text:Shipped · due 2026-12-09 · UPS 1Z999 · $24.10")).toBe(true);
+  expect(app.shows("text:Receipts and earlier orders")).toBe(true);
+  await app.press("id:triage-order-business-o3");
+  await settle();
+  expect(calls.find((c) => c.method === "triage.business")?.params).toEqual({ accountId: "m365:me@contoso.com", messageIds: ["o3"], business: true });
+});
+
+test("triage Digest shows stories by topic, and votes teach what comes first", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-digest");
+  await app.waitFor("text:A model ships");
+  expect(app.shows("text:In The Batch")).toBe(true);
+  expect(calls.some((c) => c.method === "triage.digestOpened" && c.params.id === 7)).toBe(true);
+  await app.press("id:triage-story-down-0");
+  await settle();
+  expect(calls.find((c) => c.method === "triage.digestVote")?.params).toEqual({
+    digestId: 7, item: 0, vote: "down", on: true, topic: "AI", sources: ["batch@news.example"],
+  });
 });

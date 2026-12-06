@@ -519,6 +519,41 @@ Skip               —          —       —           never automated
   decision type when its corrections over 7 days exceed what its threshold
   implies.
 
+### Built (phase 4)
+
+- **Bands.** Every queued conversation carries `band` (`auto`, `pile`, `you`),
+  `exception`, `watched` and `trip` (`triage.queue`). Piles exist for the filing
+  decisions only (Noise, Digest, Orders, Finance, Know, Travel, Watch); Reply,
+  Act and Bill always wait for you, because they need words or a date.
+- **Never automated:** new senders (the Screener comes first), clients, *Never
+  automate* senders, new mail in a watched conversation, and exceptions.
+- **The Triage view** runs Screener, then *Confirm piles* (Accept all, Review,
+  *Not this*, *One at a time instead*), then Needs you. One Undo takes back a
+  whole Accept all. Exceptions and watched mail show a red line above the TLDR.
+- **Settings** (*Rules & automation*): per decision, *Pile from* and *Automatic
+  above* (steps of 1%) and an Automatic switch, each with what it would have
+  done over the last 30 days. The replay uses the cross-validation's
+  out-of-fold suggestions, so it is measured on mail the model had not learned
+  from. Automatic starts **off** for every decision (2026-12-06).
+- **Guard rail:** a decision pauses while the conversations you took back in
+  7 days are at least 3 and more than twice what its threshold allows.
+- **Runner** (`triage.run`): every 5 minutes while the app runs, and 30 s after
+  it starts; it files by sender rule and automatic band, archives finished
+  trips (keeping `Travel`), and reports exceptions (from known senders only: a
+  stranger's "payment failed" is phishing's opening line) and watched mail
+  once each, as desktop notifications that open Triage.
+- **Auto-triaged** lists the last 7 days of rule and automatic filing, with
+  Undo; an undo counts as a correction.
+- **Store v3** (backed up to `triage.sqlite3.v2-backup` before the upgrade):
+  `automation`, `notices`, `digests`, `digest_items`, `digest_votes`, `orders`,
+  `trips`.
+- **Starts at login** through `~/.local/bin/omamail-triage` (`nsh run` in this
+  worktree) from `~/.config/hypr/autostart.lua`.
+
+Not yet: Watch's two-line AI update in the notification (the snippet is shown),
+Watch ending after 30 quiet days, the morning delivery notification, Digest
+*Save* to Hermes (phase 7), and the Digest's unsubscribe suggestions.
+
 ## Daily Digest
 
 R18. Newsletters, AI news and other reading go to one Digest you read at the end
@@ -559,6 +594,13 @@ Digest · Thu 5 Dec · 23 newsletters, 9 minutes
 - **Save** sends the item to Hermes's memory (the Obsidian vault), tagged.
 - **Unsubscribe suggestions** for newsletters whose items you have not opened
   in 30 days, one click each.
+
+**Built (phase 4).** A Digest decision keeps the newsletter's text and links
+(`digest_items`). At 17:30 (or *Build now*) Claude groups them into topics and
+stories in one job, with no tools and the text as data; links it gives that
+were not in that story's newsletters are dropped. Topics you voted *More like
+this* come first. The Digest view pages through the last 7 Digests; *Read
+more* opens the first link through the reader's link check.
 
 **Where you read it.** A Digest view in Omamail, opened by a desktop
 notification at the set time; and (with Hermes) delivered to Dale so you can
@@ -621,6 +663,12 @@ it arrived (setting).
 notification and Needs you, with the TLDR saying what changed. TripIt picks them up
 by Inbox Sync like the original booking.
 
+**Built (phase 4).** A Travel decision reads the message's dates (ISO,
+"12 Dec", "Dec 12th", a year inferred) and keeps the trip's end as the latest
+from the day it arrived, within a year; with none, 14 days after it arrived.
+A later dated message moves the end; the runner archives the trip's mail the
+day after.
+
 Omamail does not build its own trip view, calendar entries or check-in
 reminders: TripIt does that.
 
@@ -654,6 +702,13 @@ Orders & Receipts                                   [Orders] [Receipts] [Search]
   business receipts to Odoo as expenses.
 - **Problems** (failed delivery, payment declined, refund issues) are
   exceptions: a notification and Needs you.
+
+**Built (phase 4).** An Orders decision reads the merchant (sender name, else
+domain), order number, status (ordered, shipped, out for delivery, delivered,
+problem, cancelled, refunded, receipt), carrier and tracking number (UPS and
+USPS by their number forms), the total and the expected day. The view groups
+by merchant and order number (else conversation), status from the latest
+message that says one. *Business* is a switch per order.
 
 ## Watch
 
@@ -862,7 +917,8 @@ Hermes. A setting can restrict AI work per mailbox.
 Phase 2 was built on 2026-12-06, except the parts that need later phases: the
 piles and the session order around them (phases 3 and 4), Delegate (phase 5),
 voice, TLDRs prepared ahead of time, and client clocks in working hours
-(phase 5). Phase 2 is usable on its own. Phase 3 is early on purpose: history bootstrap is
+(phase 5). Phase 2 is usable on its own. Phase 4 was built on 2026-12-06 (see "Built
+(phase 4)" under Automation and pre-triage). Phase 3 is early on purpose: history bootstrap is
 what makes piles and automation useful within days rather than weeks.
 
 ## Decisions taken
@@ -906,6 +962,9 @@ what makes piles and automation useful within days rather than weeks.
   confirmations and shipping notices as well as receipts.
 - 2026-12-06: Added **Know**: save a conversation's information to Hermes's
   memory and archive it.
+- 2026-12-06: Phase 4: piles only at first (automatic off until you turn it
+  on per decision); the triage store goes to schema v3; the app starts at
+  login so the runner works; the Digest is built at 17:30.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
   by the AI for the end of the day.
 
