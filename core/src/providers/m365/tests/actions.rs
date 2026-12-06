@@ -67,7 +67,14 @@ async fn labels_become_one_patch_or_one_move_per_message_and_every_id_is_answere
         .await
         .unwrap();
     assert!(!world.fake.state().msg(1).flagged && !world.fake.state().msg(1).read);
-    // Archive is a move to the archive folder and the id survives it; so is the way back.
+    // Archive strips the message (the naked archive), then moves it to the archive folder; the id
+    // survives it, and so does the way back.
+    world
+        .fake
+        .state()
+        .msgs
+        .iter_mut()
+        .for_each(|m| m.flagged = true);
     let before = writes(&world).len();
     assert_eq!(
         world
@@ -80,13 +87,21 @@ async fn labels_become_one_patch_or_one_move_per_message_and_every_id_is_answere
         answer(&[oid(3)], &[], None)
     );
     assert_eq!(world.fake.state().msg(3).folder, Role::Archive);
+    assert!(!world.fake.state().msg(3).flagged);
     assert_eq!(
-        writes(&world)[before],
-        (
-            "POST".into(),
-            super::gid(3),
-            json!({"destinationId": "archive"})
-        )
+        writes(&world)[before..],
+        [
+            (
+                "PATCH".into(),
+                super::gid(3),
+                json!({"categories": [], "flag": {"flagStatus": "notFlagged"}})
+            ),
+            (
+                "POST".into(),
+                super::gid(3),
+                json!({"destinationId": "archive"})
+            )
+        ]
     );
     world
         .call(
@@ -164,7 +179,7 @@ async fn what_cannot_be_done_is_said_per_id_and_nothing_else_is_sent() {
         .fake
         .hook(|req| (req.method == "PATCH").then(|| Resp::status(500)));
     let before = writes(&world).len();
-    let both = json!({"ids": [oid(3)], "addLabelIds": ["STARRED"], "removeLabelIds": ["INBOX"]});
+    let both = json!({"ids": [oid(3)], "removeLabelIds": ["UNREAD", "INBOX"]});
     assert_eq!(
         world.call("m365.modify", both).await.unwrap(),
         answer(&[], &[oid(3)], Some("m365_server_error"))
@@ -840,6 +855,10 @@ async fn a_category_or_follow_up_graph_cannot_take_is_refused_before_any_request
     for change in [
         // The same flag twice.
         json!({"ids": [oid(1)], "addLabelIds": ["STARRED"], "followUp": {"status": "notFlagged"}}),
+        // Archived mail is naked: no category and no flag go with it.
+        json!({"ids": [oid(1)], "removeLabelIds": ["INBOX"], "categories": ["Act"]}),
+        json!({"ids": [oid(1)], "removeLabelIds": ["INBOX"], "addLabelIds": ["STARRED"]}),
+        json!({"ids": [oid(1)], "removeLabelIds": ["INBOX"], "followUp": {"status": "complete"}}),
         // A due date only goes with a flag, and must be a real time.
         json!({"ids": [oid(1)], "followUp": {"status": "complete", "due": "2099-01-09T17:00:00Z"}}),
         json!({"ids": [oid(1)], "followUp": {"status": "flagged", "due": "Friday"}}),

@@ -9,7 +9,9 @@
 //! `m365.modify` also takes `categories` (the message's Outlook category names, replacing what it
 //! had; `[]` clears them) and `followUp` (`{"status":"flagged","due":"<RFC 3339>"}`, `flagged`
 //! without a due date, `complete` or `notFlagged`). Both go in the same `PATCH`. A follow-up and
-//! `STARRED` in one change is `invalid_params`: they are the same flag.
+//! `STARRED` in one change is `invalid_params`: they are the same flag. Archiving (remove `INBOX`)
+//! leaves mail naked: the same `PATCH` clears its categories and flag, and asking to archive with a
+//! category or a flag is `invalid_params`. Moving it back to the Inbox does not restore them.
 //!
 //! The answer `{succeededIds, failedIds, error}` names every requested id once, in request order.
 //! `failedIds` means "not confirmed", never "not applied": an unknown outcome is not retried and the
@@ -105,6 +107,29 @@ fn follow_up(value: Option<&Value>) -> Result<Option<FollowUp>, &'static str> {
     }
 }
 
+/// Archived mail is naked: archiving also clears the message's categories and follow-up flag, in
+/// the same `PATCH` as any other update, before the move. Asking to archive mail while giving it a
+/// category or a flag (`STARRED`, `flagged` or `complete`) is `invalid_params`.
+fn naked(plan: &mut Plan) -> Result<(), &'static str> {
+    let kept_category = plan
+        .categories
+        .as_ref()
+        .is_some_and(|names| !names.is_empty());
+    let kept_flag = plan.flag == Some(true)
+        || matches!(
+            plan.follow_up,
+            Some(FollowUp::Flagged(_) | FollowUp::Complete)
+        );
+    if kept_category || kept_flag {
+        return Err(INVALID);
+    }
+    plan.categories = Some(Vec::new());
+    if plan.flag.is_none() {
+        plan.follow_up = Some(FollowUp::NotFlagged);
+    }
+    Ok(())
+}
+
 /// The plan a label change asks for, and whether it names a label with no meaning here. An empty
 /// change, or one asking for a state and its opposite, is `invalid_params`.
 pub(super) fn plan(add: &[&str], remove: &[&str]) -> Result<(Plan, bool), &'static str> {
@@ -172,6 +197,9 @@ pub(super) async fn run(method: &str, request: &Value) -> Result<Value, &'static
             }
             plan.categories = categories;
             plan.follow_up = follow_up;
+            if plan.to == Some(Role::Archive) {
+                naked(&mut plan)?;
+            }
             (
                 params::account(map)?,
                 params::message_ids(map, MAX_IDS)?,
