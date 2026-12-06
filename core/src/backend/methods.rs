@@ -219,6 +219,8 @@ pub const ALL: &[&str] = &[
     "triage.conversation",
     "triage.rule",
     "triage.rules",
+    "triage.client",
+    "triage.clients",
 ];
 
 pub fn available() -> Vec<&'static str> {

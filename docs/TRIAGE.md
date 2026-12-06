@@ -772,8 +772,19 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   the conversation naked (decision `invite`). Undo brings the conversation back
   but cannot take the answer back, and says so. A cancelled meeting shows
   "Cancelled" and no answer buttons.
-- Not yet: AI reply suggestions, voice, Delegate, Priority and the client list,
-  TLDR, Screener.
+- **Priority** is the default order (Priority / Newest / Oldest): client
+  conversations first, the one waiting longest first (by its earliest queued
+  message), then the rest newest first until the learning can rank them. A
+  client conversation shows "CLIENT · waiting 26h" (in days past 48 hours).
+  This clock counts real hours from the earliest message still in the queue;
+  working hours and "since your last answer" come with the client clocks
+  (phase 5).
+- **Client list**: *Mark as client* / *Not a client* beside the sender adds or
+  removes their domain, or their address at a public mail service (Gmail,
+  Outlook.com and similar). *Rules & clients* lists the clients with Remove and
+  a field to add a domain or address by hand. `triage.client {sender | key,
+  client}`, `triage.clients {}`; one list for all mailboxes.
+- Not yet: AI reply suggestions, voice, Delegate, TLDR, Screener.
 
 ### Privacy
 

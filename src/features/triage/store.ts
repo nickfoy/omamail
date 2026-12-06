@@ -35,7 +35,7 @@ export interface Invitation {
   /** Busy time in the calendar that overlaps it. */
   clashes: { subject: string; start: string | null; end: string | null }[];
 }
-export type Order = "newest" | "oldest";
+export type Order = "priority" | "newest" | "oldest";
 
 export interface Person {
   name?: string;
@@ -52,6 +52,10 @@ export interface Conversation {
   date: string;
   count: number;
   unread: boolean;
+  /** The earliest queued message's date: how long the conversation has waited. */
+  oldest?: string;
+  /** The newest sender is on the client list. */
+  client?: boolean;
 }
 
 /** A message of a conversation, as the triage store holds it. */
@@ -131,10 +135,11 @@ const EMPTY: Queue = { state: "loading", error: "", conversations: [], complete:
 
 const queues = signal<Record<string, Queue>>({});
 const accountIdSignal = signal("");
-const orderSignal = signal<Order>("newest");
+const orderSignal = signal<Order>("priority");
 const undoSignal = signal<Step[]>([]);
 /** What each mailbox's sender rules filed on this run. */
 const ruleRunsSignal = signal<Record<string, RuleRun>>({});
+const clientsSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; clients: { key: string; name: string }[] }>({ state: "idle", clients: [] });
 const rulesSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; rules: SenderRule[] }>({ state: "idle", rules: [] });
 /** Conversations' earlier messages, by mailbox and conversation, as they are asked for. */
 const threadsSignal = signal<Record<string, Thread>>({});
@@ -243,6 +248,35 @@ export function senderPattern(conversation: Conversation, scope: "address" | "do
   const at = email.lastIndexOf("@");
   if (at < 0) return "";
   return scope === "domain" ? email.slice(at) : email;
+}
+
+async function loadClients() {
+  clientsSignal.set({ ...untracked(() => clientsSignal()), state: "loading" });
+  try {
+    const answer = await call<{ clients: { key: string; name: string }[] }>("triage.clients", {});
+    clientsSignal.set({ state: "ready", clients: answer.clients ?? [] });
+  } catch {
+    clientsSignal.set({ ...untracked(() => clientsSignal()), state: "error" });
+  }
+}
+
+/** Whether a sender is covered by a client list entry: their address, or their domain. */
+function covers(key: string, email: string | undefined): boolean {
+  const sender = (email ?? "").trim().toLowerCase();
+  return sender !== "" && (sender === key || sender.slice(sender.lastIndexOf("@") + 1) === key);
+}
+
+/** Marks every queued conversation from a client list entry's senders, in every mailbox. */
+function markQueued(key: string, client: boolean) {
+  const all = untracked(() => queues());
+  const next: Record<string, Queue> = {};
+  for (const [accountId, q] of Object.entries(all)) {
+    next[accountId] = {
+      ...q,
+      conversations: q.conversations.map((c) => (covers(key, c.from?.email) ? { ...c, client } : c)),
+    };
+  }
+  queues.set(next);
 }
 
 async function loadRules() {
@@ -432,6 +466,46 @@ export const triage = {
         description: "Its mail is filed as Noise from now on anyway.",
       }),
     );
+  },
+
+  /**
+   * Puts the conversation's sender on the client list (their domain, or their
+   * address at a public mail domain), or takes them off.
+   */
+  async markClient(conversation: Conversation, client: boolean) {
+    try {
+      const answer = await call<{ key: string }>("triage.client", { sender: conversation.from?.email ?? "", client });
+      markQueued(answer.key, client);
+      if (untracked(() => clientsSignal()).state !== "idle") void loadClients();
+    } catch (error) {
+      toast({ kind: "error", title: "The client list was not changed", description: message(error) });
+    }
+  },
+  /** The client list, read the first time it is asked for. */
+  clients() {
+    const found = clientsSignal();
+    if (found.state === "idle") untracked(() => void loadClients());
+    return found;
+  },
+  /** Adds a domain or address typed by hand; answers whether it was taken. */
+  async addClient(key: string): Promise<boolean> {
+    try {
+      const answer = await call<{ key: string }>("triage.client", { key, client: true });
+      markQueued(answer.key, true);
+      await loadClients();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  async removeClient(key: string) {
+    try {
+      await call("triage.client", { key, client: false });
+      markQueued(key, false);
+    } catch (error) {
+      toast({ kind: "error", title: "The client list was not changed", description: message(error) });
+    }
+    await loadClients();
   },
 
   /** Every sender rule, read the first time they are asked for. */

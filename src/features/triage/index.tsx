@@ -9,7 +9,7 @@ import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { app, type AccountRef } from "../../app/store";
 import { relativeTime } from "../../mail/listModel";
 import {
-  Button, cx, EmptyPane, LINE, ListRow, TYPE, ListSkeleton, SegmentedControl, Tab, Tabs, TEXT, TextEditor,
+  Button, cx, EmptyPane, Input, LINE, ListRow, TYPE, ListSkeleton, SegmentedControl, Tab, Tabs, TEXT, TextEditor,
 } from "../../ui";
 import { inlineReplyAddresses, type InlineReplyMode } from "../compose/store";
 import { HeldReader, reader } from "../reader";
@@ -20,6 +20,7 @@ import {
 export { triage } from "./store";
 
 const ORDERS = [
+  { value: "priority", label: "Priority" },
   { value: "newest", label: "Newest" },
   { value: "oldest", label: "Oldest" },
 ] as const;
@@ -40,13 +41,33 @@ function sender(c: Conversation): string {
   return name || email || "Unknown sender";
 }
 
+/** How long a client has waited: "waiting 26h", or in days past two. */
+export function waited(since: string | undefined, now: Date): string {
+  const at = since ? Date.parse(since) : NaN;
+  if (Number.isNaN(at)) return "";
+  const hours = Math.max(0, Math.floor((now.getTime() - at) / 3_600_000));
+  return hours < 48 ? `waiting ${hours}h` : `waiting ${Math.floor(hours / 24)} days`;
+}
+
 function Header(props: { conversation: Conversation; position: string }) {
   const c = () => props.conversation;
   const when = () => relativeTime(new Date(c().date), new Date());
   return (
     <View testID="triage-item" class="gap-1">
       <View class="flex-row items-center gap-3">
+        <If when={c().client === true}>
+          <Text testID="triage-client" class={cx(TYPE.sm, TEXT.accent, "font-semibold")}>
+            {["CLIENT", waited(c().oldest, new Date())].filter((p) => p !== "").join(" · ")}
+          </Text>
+        </If>
         <Text class={cx(TEXT.captionStrong, "flex-1")}>{sender(c())}</Text>
+        <Button
+          testID="triage-mark-client"
+          variant="ghost"
+          size="small"
+          label={c().client ? "Not a client" : "Mark as client"}
+          onPress={() => void triage.markClient(c(), !c().client)}
+        />
         <Text class={TEXT.caption}>
           {`${c().count === 1 ? "1 message" : `${c().count} messages`} · ${when()} · ${props.position}`}
         </Text>
@@ -413,44 +434,107 @@ function RuleRunLine() {
   );
 }
 
+/** The client list: every entry with Remove, and a field to add one by hand. */
+function ClientsSection() {
+  const found = () => triage.clients();
+  const typed = signal("");
+  const invalid = signal(false);
+  const add = async () => {
+    const key = typed().trim();
+    if (key === "") return;
+    const ok = await triage.addClient(key);
+    invalid.set(!ok);
+    if (ok) typed.set("");
+  };
+  return (
+    <View testID="triage-clients" class="gap-2">
+      <Text class={TEXT.title}>Clients</Text>
+      <Text class={TEXT.caption}>
+        Their mail comes first in Priority order, the client waiting longest first. A domain covers everyone there; mail
+        services anyone can use (Gmail, Outlook.com) are kept as one address.
+      </Text>
+      <View class="flex-row items-center gap-2">
+        <View class="flex-1">
+          <Input
+            testID="triage-client-add-text"
+            value={typed()}
+            placeholder="acme.com, or jane@gmail.com"
+            accessibilityLabel="Client domain or address"
+            invalid={invalid()}
+            onChange={(e) => {
+              typed.set(e.value);
+              invalid.set(false);
+            }}
+            onSubmit={() => void add()}
+          />
+        </View>
+        <Button testID="triage-client-add" label="Add client" disabled={typed().trim() === ""} onPress={() => void add()} />
+      </View>
+      <If when={invalid()}>
+        <Text class={TEXT_CLASH}>That is not a domain or an email address.</Text>
+      </If>
+      <If when={found().state === "ready" && found().clients.length === 0}>
+        <Text testID="triage-clients-empty" class={TEXT.body}>No clients yet. Use Mark as client on a conversation, or add one here.</Text>
+      </If>
+      <Each of={found().clients} key={(c: { key: string; name: string }) => c.key}>
+        {(c: () => { key: string; name: string }) => (
+          <View testID={`triage-client-${c().key}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
+            <Text class={cx(TEXT.body, "flex-1")}>{c().name ? `${c().name} (${c().key})` : c().key}</Text>
+            <Button
+              testID={`triage-client-remove-${c().key}`}
+              size="small"
+              variant="ghost"
+              label="Remove"
+              onPress={() => void triage.removeClient(c().key)}
+            />
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
 /** Every sender rule, each with a way to remove it. */
 function RulesPane() {
   const found = () => triage.rules();
   return (
-    <View testID="triage-rules" class="flex-1 px-6 py-4 gap-3">
-      <Text class={TEXT.title}>Sender rules</Text>
-      <Text class={TEXT.caption}>
-        Mail from these senders is filed without you when Triage reads the Inbox. Removing a rule changes nothing already filed.
-      </Text>
-      <If when={found().state === "loading" || found().state === "idle"}>
-        <ListSkeleton testID="triage-rules-loading" />
-      </If>
-      <If when={found().state === "error"}>
-        <Text class={TEXT.caption}>The rules could not be read.</Text>
-      </If>
-      <If when={found().state === "ready" && found().rules.length === 0}>
-        <Text testID="triage-rules-empty" class={TEXT.body}>No rules yet. Use Always... on a conversation to add one.</Text>
-      </If>
-      <Scroll class="flex-1">
-        <Each of={found().rules} key={(r: SenderRule) => r.pattern}>
-          {(r: () => SenderRule) => (
-            <View testID={`triage-rule-${r().pattern}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
-              <Text class={cx(TEXT.body, "flex-1")}>
-                {r().pattern.startsWith("@") ? `Anyone at ${r().pattern.slice(1)}` : r().pattern}
-              </Text>
-              <Text class={TEXT.caption}>{ruleLabel(r().rule)}</Text>
-              <Button
-                testID={`triage-rule-remove-${r().pattern}`}
-                size="small"
-                variant="ghost"
-                label="Remove"
-                onPress={() => void triage.removeRule(r().pattern)}
-              />
-            </View>
-          )}
-        </Each>
-      </Scroll>
-    </View>
+    <Scroll testID="triage-rules" class="flex-1">
+      <View class="px-6 py-4 gap-3">
+        <ClientsSection />
+        <Text class={cx(TEXT.title, "pt-4")}>Sender rules</Text>
+        <Text class={TEXT.caption}>
+          Mail from these senders is filed without you when Triage reads the Inbox. Removing a rule changes nothing already filed.
+        </Text>
+        <If when={found().state === "loading" || found().state === "idle"}>
+          <ListSkeleton testID="triage-rules-loading" />
+        </If>
+        <If when={found().state === "error"}>
+          <Text class={TEXT.caption}>The rules could not be read.</Text>
+        </If>
+        <If when={found().state === "ready" && found().rules.length === 0}>
+          <Text testID="triage-rules-empty" class={TEXT.body}>No rules yet. Use Always... on a conversation to add one.</Text>
+        </If>
+        <View>
+          <Each of={found().rules} key={(r: SenderRule) => r.pattern}>
+            {(r: () => SenderRule) => (
+              <View testID={`triage-rule-${r().pattern}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
+                <Text class={cx(TEXT.body, "flex-1")}>
+                  {r().pattern.startsWith("@") ? `Anyone at ${r().pattern.slice(1)}` : r().pattern}
+                </Text>
+                <Text class={TEXT.caption}>{ruleLabel(r().rule)}</Text>
+                <Button
+                  testID={`triage-rule-remove-${r().pattern}`}
+                  size="small"
+                  variant="ghost"
+                  label="Remove"
+                  onPress={() => void triage.removeRule(r().pattern)}
+                />
+              </View>
+            )}
+          </Each>
+        </View>
+      </View>
+    </Scroll>
   );
 }
 
@@ -514,7 +598,7 @@ export function TriagePage() {
         <Button
           testID="triage-rules-open"
           variant="ghost"
-          label={showRules() ? "Back to Triage" : "Rules"}
+          label={showRules() ? "Back to Triage" : "Rules & clients"}
           onPress={() => showRules.set(!showRules())}
         />
         <Button testID="triage-undo" label="Undo" disabled={!triage.canUndo()} onPress={() => void triage.undo()} />

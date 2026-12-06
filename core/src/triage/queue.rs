@@ -4,7 +4,7 @@
 //!   message that has none of the categories that hold mail in the Inbox on purpose (`Act`, `Watch`,
 //!   `Delegated`, `Travel`). `order` is `newest` (default, by the latest queued message) or `oldest`
 //!   (by the earliest). Each conversation carries its queued message ids; the answer also carries the
-//!   deadline choices for `act`, worked out in local time. The queued messages' header copies go to
+//!   deadline choices for `act`, worked out in local time. `order` may also be `priority`. The queued messages' header copies go to
 //!   the store, which is what `decide` reads the before-state from.
 //! - `decide {accountId, threadId, ids, decision, due?}` applies one decision to a conversation's
 //!   queued messages: `noise` archives naked and marks read; `digest` does the same and keeps the
@@ -24,6 +24,11 @@
 //!   (`noise`, `digest`, `finance`, `order`) is not in `conversations` but in `ruled`, with its
 //!   `rule`; the app files it with `decide {…, source: "rule"}`. `rule {pattern, rule}` sets or
 //!   (`rule: null`) removes a rule and answers the one it replaced; `rules {}` lists them.
+//!
+//! - Clients: each conversation says whether its newest sender is on the client list (`client`).
+//!   `order: "priority"` (the default) puts client conversations first, the one waiting longest
+//!   first, then the rest newest first. `client {sender | key, client}` adds or removes a list
+//!   entry (a sender's domain, or their address at a public mail domain); `clients {}` lists them.
 //!
 //! Skip is not a decision: the screen moves on and nothing is recorded.
 //!
@@ -161,10 +166,11 @@ pub(super) fn conversations(summaries: &[Value], oldest_first: bool) -> Vec<Valu
 pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
     let map = only(params, &["accountId", "order"])?;
     let account = account(&map)?;
-    let oldest_first = match map.get("order").and_then(Value::as_str) {
-        None if map.get("order").is_none_or(Value::is_null) => false,
-        Some("newest") => false,
-        Some("oldest") => true,
+    let (oldest_first, priority) = match map.get("order").and_then(Value::as_str) {
+        None if map.get("order").is_none_or(Value::is_null) => (false, true),
+        Some("priority") => (false, true),
+        Some("newest") => (false, false),
+        Some("oldest") => (true, false),
         _ => return Err(INVALID),
     };
     let started = Instant::now();
@@ -202,16 +208,21 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
 
     let store = Store::open()?;
     let rules = store.rules()?;
-    let (list, ruled): (Vec<Value>, Vec<Value>) = conversations(&summaries, oldest_first)
+    let clients = store.clients()?;
+    let (mut list, ruled): (Vec<Value>, Vec<Value>) = conversations(&summaries, oldest_first)
         .into_iter()
         .map(|mut c| {
             let sender = c["from"]["email"].as_str().unwrap_or_default().to_owned();
             if let Some(rule) = rule_for(&rules, &sender).filter(|r| FILING.contains(r)) {
                 c["rule"] = json!(rule);
             }
+            c["client"] = json!(client_of(&clients, &sender).is_some());
             c
         })
         .partition(|c| c["rule"].is_null());
+    if priority {
+        prioritize(&mut list);
+    }
     Ok(json!({
         "total": list.len(),
         "complete": complete,
@@ -676,6 +687,105 @@ pub(super) fn rule_for<'a>(rules: &'a [(String, String)], sender: &str) -> Optio
     find(&sender).or_else(|| find(&domain))
 }
 
+/// Mail domains anyone can have an address at: a client there is one address, not the domain.
+const PUBLIC_DOMAINS: [&str; 22] = [
+    "gmail.com",
+    "googlemail.com",
+    "outlook.com",
+    "hotmail.com",
+    "hotmail.co.uk",
+    "live.com",
+    "msn.com",
+    "yahoo.com",
+    "yahoo.co.uk",
+    "ymail.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "pm.me",
+    "gmx.com",
+    "gmx.net",
+    "mail.com",
+    "zoho.com",
+    "fastmail.com",
+];
+
+/// What the client list keeps for a sender: their domain, or their address at a public domain.
+pub(super) fn client_key(sender: &str) -> Option<String> {
+    let sender = pattern(sender).filter(|p| !p.starts_with('@'))?;
+    let (_, domain) = sender.rsplit_once('@')?;
+    Some(if PUBLIC_DOMAINS.contains(&domain) {
+        sender.clone()
+    } else {
+        domain.to_owned()
+    })
+}
+
+/// The client list entry a sender is on: their address, else their domain.
+pub(super) fn client_of<'a>(clients: &'a [(String, String)], sender: &str) -> Option<&'a str> {
+    let sender = sender.trim().to_lowercase();
+    let (_, domain) = sender.rsplit_once('@')?;
+    clients
+        .iter()
+        .find(|(key, _)| *key == sender || key == domain)
+        .map(|(key, _)| key.as_str())
+}
+
+/// Priority order: client conversations first, the one waiting longest first; then the rest,
+/// newest first, as they came.
+pub(super) fn prioritize(list: &mut [Value]) {
+    list.sort_by(|a, b| {
+        let client = |c: &Value| c["client"] == true;
+        match (client(a), client(b)) {
+            (true, true) => a["oldest"].as_str().cmp(&b["oldest"].as_str()),
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => std::cmp::Ordering::Equal,
+        }
+    });
+}
+
+/// `client {sender | key, client}` puts a sender's domain (or their address at a public mail
+/// domain) on the client list, or a list entry `key` itself, or takes it off with `client:
+/// false`. Answers `{key, client, prior}`.
+pub(super) fn client(params: &Value) -> Result<Value, &'static str> {
+    let map = only(params, &["sender", "key", "client"])?;
+    let key = match (
+        map.get("sender").and_then(Value::as_str),
+        map.get("key").and_then(Value::as_str),
+    ) {
+        (Some(sender), None) => client_key(sender),
+        (None, Some(key)) => {
+            let key = key.trim().to_lowercase();
+            let fine = if key.contains('@') {
+                pattern(&key).is_some_and(|p| !p.starts_with('@'))
+            } else {
+                pattern(&format!("@{key}")).is_some()
+            };
+            fine.then_some(key)
+        }
+        _ => None,
+    }
+    .ok_or(INVALID)?;
+    let client = map.get("client").and_then(Value::as_bool).ok_or(INVALID)?;
+    let prior = Store::open()?.set_client(&key, client)?;
+    Ok(json!({"key": key, "client": client, "prior": prior}))
+}
+
+/// `clients {}`: the client list, `{clients: [{key, name}]}`.
+pub(super) fn clients(params: &Value) -> Result<Value, &'static str> {
+    only(params, &[])?;
+    let clients: Vec<Value> = Store::open()?
+        .clients()?
+        .into_iter()
+        .map(|(key, name)| json!({"key": key, "name": name}))
+        .collect();
+    Ok(json!({"clients": clients}))
+}
+
 /// `rule {pattern, rule}` sets the rule for an address or `@domain` (`rule: null` removes it);
 /// answers `{pattern, rule, prior}`, `prior` being the rule it replaced.
 pub(super) fn rule(params: &Value) -> Result<Value, &'static str> {
@@ -1014,5 +1124,39 @@ mod tests {
         for bad in ["b.example", "a@b", "a b@c.example", "a@@c.example", "@", ""] {
             assert_eq!(pattern(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn clients_come_first_longest_waiting_first_and_public_domains_keep_the_address() {
+        assert_eq!(client_key("Jane@Acme.example"), Some("acme.example".into()));
+        assert_eq!(client_key("jane@gmail.com"), Some("jane@gmail.com".into()));
+        assert_eq!(client_key("@acme.example"), None);
+        assert_eq!(client_key("nobody"), None);
+        let clients = vec![
+            ("acme.example".to_owned(), String::new()),
+            ("jane@gmail.com".to_owned(), String::new()),
+        ];
+        assert_eq!(
+            client_of(&clients, "bob@ACME.example"),
+            Some("acme.example")
+        );
+        assert_eq!(
+            client_of(&clients, "jane@gmail.com"),
+            Some("jane@gmail.com")
+        );
+        assert_eq!(client_of(&clients, "joe@gmail.com"), None);
+        let row = |id: &str, client: bool, oldest: &str| json!({"threadId": id, "client": client, "oldest": oldest});
+        let mut list = vec![
+            row("new", false, "2026-12-05"),
+            row("client-recent", true, "2026-12-04"),
+            row("old", false, "2026-12-01"),
+            row("client-long", true, "2026-12-02"),
+        ];
+        prioritize(&mut list);
+        let order: Vec<_> = list
+            .iter()
+            .map(|c| c["threadId"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, ["client-long", "client-recent", "new", "old"]);
     }
 }

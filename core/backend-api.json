@@ -221,7 +221,9 @@
     "triage.replied",
     "triage.conversation",
     "triage.rule",
-    "triage.rules"
+    "triage.rules",
+    "triage.client",
+    "triage.clients"
   ],
   "contractCases": [
     {

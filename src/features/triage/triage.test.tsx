@@ -36,7 +36,8 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: { revision: "r1", registry: { version: 1, accounts: ACCOUNTS, activeId: "" } } };
           case "triage.queue": {
             const list = params.accountId === "m365:me@contoso.com"
-              ? [conversation(1, ["a1", "a2"]), conversation(2, ["b1"]), conversation(3, ["c1"])]
+              ? [{ ...conversation(1, ["a1", "a2"]), client: params.order === "priority", oldest: new Date(Date.now() - 26 * 3_600_000).toISOString() },
+                conversation(2, ["b1"]), conversation(3, ["c1"])]
               : [];
             const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
               ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
@@ -88,6 +89,10 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: { response: params.response } };
           case "triage.rule":
             return { result: { pattern: params.pattern, rule: params.rule, prior: null } };
+          case "triage.client":
+            return { result: { key: params.key ?? String(params.sender).split("@")[1], client: params.client, prior: false } };
+          case "triage.clients":
+            return { result: { clients: [{ key: "acme.example", name: "" }] } };
           case "triage.rules":
             return { result: { rules: [{ pattern: "@shop.example", rule: "order" }] } };
           case "public.unsubscribe":
@@ -328,4 +333,27 @@ test("triage answers an invitation through the calendar, shows the clash, then a
   expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("invite");
   // Mail that is not an invitation has no answer buttons.
   expect(app.shows("id:triage-accept")).toBe(false);
+});
+
+test("triage reads the queue in Priority order and shows how long a client has waited", async () => {
+  const { app, calls } = await start();
+  expect(calls.find((c) => c.method === "triage.queue")?.params.order).toBe("priority");
+  await app.waitFor("text:CLIENT · waiting 26h");
+  await app.press("id:triage-mark-client");
+  await app.waitFor("text:Mark as client");
+  expect(calls.find((c) => c.method === "triage.client")?.params).toEqual({ sender: "s1@example.com", client: false });
+  expect(app.shows("id:triage-client")).toBe(false);
+});
+
+test("triage lists the clients, adds one by hand and removes one", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-rules-open");
+  await app.waitFor("id:triage-client-acme.example");
+  await app.type("id:triage-client-add-text", "globex.example");
+  await app.press("id:triage-client-add");
+  await settle();
+  await app.press("id:triage-client-remove-acme.example");
+  await settle();
+  const changes = calls.filter((c) => c.method === "triage.client").map((c) => c.params);
+  expect(changes).toEqual([{ key: "globex.example", client: true }, { key: "acme.example", client: false }]);
 });

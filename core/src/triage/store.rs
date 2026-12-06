@@ -506,6 +506,44 @@ impl Store {
         Ok(prior)
     }
 
+    /// The client list: `(domain or address, name)`, a domain meaning everyone there.
+    pub(crate) fn clients(&self) -> Result<Vec<(String, String)>, &'static str> {
+        self.conn
+            .prepare_cached("SELECT domain, name FROM clients ORDER BY domain")
+            .map_err(failed)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Adds a domain or address to the client list by hand, or removes it; answers whether it
+    /// was on the list before.
+    pub(crate) fn set_client(&self, key: &str, client: bool) -> Result<bool, &'static str> {
+        let was = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM clients WHERE domain = ?1",
+                params![key],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(failed)?
+            .is_some();
+        if client {
+            self.conn.execute(
+                "INSERT INTO clients (domain, source, added_at) VALUES (?1, 'manual', ?2)
+                 ON CONFLICT (domain) DO NOTHING",
+                params![key, now()],
+            )
+        } else {
+            self.conn
+                .execute("DELETE FROM clients WHERE domain = ?1", params![key])
+        }
+        .map_err(failed)?;
+        Ok(was)
+    }
+
     /// The decisions with these ids that exist, in id order.
     pub(crate) fn decisions(&self, ids: &[i64]) -> Result<Vec<Decision>, &'static str> {
         let mut query = self
@@ -644,6 +682,14 @@ mod tests {
             [("@bank.example".to_owned(), "finance".to_owned())]
         );
         assert!(store.set_rule("b@x.org", Some("sometimes")).is_err());
+        assert!(!store.set_client("acme.example", true).unwrap());
+        assert!(store.set_client("acme.example", true).unwrap());
+        assert_eq!(
+            store.clients().unwrap(),
+            [("acme.example".to_owned(), String::new())]
+        );
+        assert!(store.set_client("acme.example", false).unwrap());
+        assert!(store.clients().unwrap().is_empty());
     }
 
     #[test]
