@@ -7,7 +7,8 @@
 //!   deadline choices for `act`, worked out in local time. The queued messages' header copies go to
 //!   the store, which is what `decide` reads the before-state from.
 //! - `decide {accountId, threadId, ids, decision, due?}` applies one decision to a conversation's
-//!   queued messages: `noise` archives naked and marks read; `act` adds the `Act` category and a
+//!   queued messages: `noise` archives naked and marks read; `digest` does the same and keeps the
+//!   decision, which is what the Daily Digest is built from; `act` adds the `Act` category and a
 //!   follow-up flag due at `due`; `watch` and `travel` add their category. Each message it applied
 //!   to is recorded with what it was before. Answers `{decisionIds, succeededIds, failedIds, error}`.
 //! - `undo {accountId, decisionIds}` puts those messages back as they were: in the Inbox, with their
@@ -244,7 +245,8 @@ pub(super) fn change(
     due: Option<&str>,
 ) -> Result<Value, &'static str> {
     Ok(match decision {
-        "noise" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+        // Digest mail is read later in the Digest, from the Archive: it leaves the Inbox as Noise does.
+        "noise" | "digest" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
         "act" => json!({
             "categories": with(&prior.categories, "Act"),
             "followUp": {"status": "flagged", "due": due.ok_or(INVALID)?},
@@ -265,7 +267,7 @@ pub(super) fn restore(decision: &str, detail: &Value) -> Value {
             prior["flagDue"].as_str(),
         ),
     });
-    if decision == "noise" {
+    if decision == "noise" || decision == "digest" {
         let mut add = vec!["INBOX"];
         if prior["unread"] == true {
             add.push("UNREAD");
@@ -502,6 +504,10 @@ mod tests {
             change("noise", &prior, None).unwrap(),
             json!({"removeLabelIds": ["INBOX", "UNREAD"]})
         );
+        assert_eq!(
+            change("digest", &prior, None).unwrap(),
+            json!({"removeLabelIds": ["INBOX", "UNREAD"]})
+        );
         assert_eq!(change("skip", &prior, None), Err(INVALID));
         let detail = json!({"prior": {
             "unread": true, "categories": ["Blue category"],
@@ -515,6 +521,7 @@ mod tests {
                 "addLabelIds": ["INBOX", "UNREAD"],
             })
         );
+        assert_eq!(restore("digest", &detail), restore("noise", &detail));
         let plain = json!({"prior": {"unread": false, "categories": [], "flagStatus": "notFlagged", "flagDue": null}});
         assert_eq!(
             restore("watch", &plain),

@@ -65,6 +65,7 @@ function Decisions(props: { deadlines: Deadline[] }) {
       else={
         <View testID="triage-decisions" class="flex-row flex-wrap items-center gap-2">
           <Button testID="triage-noise" label="Noise" onPress={() => triage.decide("noise")} />
+          <Button testID="triage-digest" label="Digest" onPress={() => triage.decide("digest")} />
           <Button testID="triage-act" variant="primary" label="Act..." onPress={() => choosing.set(true)} />
           <Button testID="triage-watch" label="Watch" onPress={() => triage.decide("watch")} />
           <Button testID="triage-travel" label="Travel" onPress={() => triage.decide("travel")} />

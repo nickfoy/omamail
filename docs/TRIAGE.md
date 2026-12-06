@@ -689,7 +689,8 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   message, shown by the app's own reader (`reader.hold`): the same Reader,
   Original and Plain modes and picture rules as the mail view, the invitation
   card and attachments, without the list's actions and without marking it read.
-- Buttons: **Noise**, **Act...** (the deadline row replaces the decision row:
+- Buttons: **Noise**, **Digest** (archived like Noise; the decision is kept for
+  the Daily Digest, which is built in phase 4), **Act...** (the deadline row replaces the decision row:
   Today, Tomorrow, +2, This Week, Next Week, each with its day), **Watch**,
   **Travel**, **Skip**. **Undo** takes back the run's steps, last first.
 - `triage.queue {accountId, order?}` reads the Inbox (up to its newest 1,000
