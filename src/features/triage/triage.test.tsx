@@ -24,7 +24,7 @@ function conversation(n: number, ids: string[]) {
   };
 }
 
-type Options = { delivered?: boolean; ruled?: boolean; list?: boolean };
+type Options = { delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean };
 
 function backend(calls: { method: string; params: any }[], options: Options = {}) {
   return {
@@ -78,6 +78,14 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             ] : [] } };
           case "triage.replied":
             return { result: { succeededIds: params.ids, failedIds: [], decisionIds: [20], sentId: "sent-1", followUp: params.followUp ? "set" : "none", error: null } };
+          case "m365.invitation":
+            return { result: { invitation: options.invite && params.messageId === "a1" ? {
+              subject: "Quarterly review", start: "2099-01-09T15:00:00Z", end: "2099-01-09T16:00:00Z", allDay: false,
+              location: "Room 4", organizer: { name: "Ann", email: "ann@example.org" }, response: "none", cancelled: false,
+              clashes: [{ subject: "Standup", start: "2099-01-09T15:30:00Z", end: "2099-01-09T15:45:00Z" }],
+            } : null } };
+          case "m365.respond":
+            return { result: { response: params.response } };
           case "triage.rule":
             return { result: { pattern: params.pattern, rule: params.rule, prior: null } };
           case "triage.rules":
@@ -306,4 +314,18 @@ test("triage lists the sender rules and removes one", async () => {
   await settle();
   expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "@shop.example", rule: null });
   expect(app.shows("id:triage-unsubscribe")).toBe(false);
+});
+
+test("triage answers an invitation through the calendar, shows the clash, then archives it", async () => {
+  const { app, calls } = await start({ invite: true });
+  await app.waitFor("id:triage-accept");
+  expect(app.shows("id:triage-clashes")).toBe(true);
+  await app.press("id:triage-tentative");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "m365.respond")?.params).toEqual({
+    accountId: "m365:me@contoso.com", messageId: "a1", response: "tentative",
+  });
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("invite");
+  // Mail that is not an invitation has no answer buttons.
+  expect(app.shows("id:triage-accept")).toBe(false);
 });

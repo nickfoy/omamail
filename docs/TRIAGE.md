@@ -761,8 +761,19 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   `public.unsubscribe` and does *Always Noise* for the address. Lists that only
   offer an email or a web page get no button (decided: web one-click only, never
   an email); *Always... Noise* still files their mail.
+- **Invitations**: when the newest message is a meeting request
+  (`m365.invitation`), a line above the buttons gives its day, time and place,
+  what it clashes with in the calendar (busy time that overlaps, not the event
+  itself), or "Nothing else in your calendar then", and any answer already
+  given. **Accept**, **Tentative** and **Decline** come first in the row (Reply
+  steps back from primary). Pressing one answers through Outlook's calendar
+  (`m365.respond`: `POST /me/events/{id}/accept|tentativelyAccept|decline` with
+  `sendResponse`, so the organiser gets Outlook's own response), then archives
+  the conversation naked (decision `invite`). Undo brings the conversation back
+  but cannot take the answer back, and says so. A cancelled meeting shows
+  "Cancelled" and no answer buttons.
 - Not yet: AI reply suggestions, voice, Delegate, Priority and the client list,
-  Accept/Decline, TLDR, Screener.
+  TLDR, Screener.
 
 ### Privacy
 

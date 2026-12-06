@@ -14,7 +14,8 @@
 //!   (statements and other money mail with nothing to do) do the same under `Orders` and `Finance`.
 //!   Archived mail keeps only that one category: never one that says something is open, never a
 //!   flag. `act` adds the `Act` category and a follow-up flag due at `due`; `bill` (a bill to pay)
-//!   adds `Act` and `Finance` and the same flag; `watch` and `travel` add their category. Each message it applied
+//!   adds `Act` and `Finance` and the same flag; `watch` and `travel` add their category; `invite`
+//!   (an invitation the app has answered with `m365.respond`) archives naked like `noise`. Each message it applied
 //!   to is recorded with what it was before. Answers `{decisionIds, succeededIds, failedIds, error}`.
 //! - `undo {accountId, decisionIds}` puts those messages back as they were: in the Inbox, with their
 //!   read state, categories and flag. Answers `{succeededIds, failedIds, error}`.
@@ -269,7 +270,8 @@ pub(super) fn change(
 ) -> Result<Value, &'static str> {
     Ok(match decision {
         // Digest mail is read later in the Digest, from the Archive: it leaves the Inbox as Noise does.
-        "noise" | "digest" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+        // An answered invitation is done: the answer is in the calendar, sent by the app first.
+        "noise" | "digest" | "invite" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
         // Filed: archived with the one category that says what kind of mail it is, so it can be
         // found by it in Outlook. Know mail also goes to Hermes's memory from the record kept here.
         "finance" | "order" | "know" => json!({
@@ -304,7 +306,7 @@ pub(super) fn kind(decision: &str) -> &'static str {
 pub(super) fn archives(decision: &str) -> bool {
     matches!(
         decision,
-        "noise" | "digest" | "know" | "order" | "finance" | "reply"
+        "noise" | "digest" | "know" | "order" | "finance" | "reply" | "invite"
     )
 }
 
@@ -846,7 +848,11 @@ mod tests {
             })
         );
         assert_eq!(restore("digest", &detail), restore("noise", &detail));
-        for filed in ["know", "order", "finance", "digest", "reply"] {
+        assert_eq!(
+            change("invite", &prior, None),
+            change("noise", &prior, None)
+        );
+        for filed in ["know", "order", "finance", "digest", "reply", "invite"] {
             assert_eq!(
                 restore(filed, &detail),
                 restore("noise", &detail),

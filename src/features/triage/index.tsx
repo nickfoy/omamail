@@ -9,12 +9,12 @@ import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { app, type AccountRef } from "../../app/store";
 import { relativeTime } from "../../mail/listModel";
 import {
-  Button, cx, EmptyPane, LINE, ListRow, ListSkeleton, SegmentedControl, Tab, Tabs, TEXT, TextEditor,
+  Button, cx, EmptyPane, LINE, ListRow, TYPE, ListSkeleton, SegmentedControl, Tab, Tabs, TEXT, TextEditor,
 } from "../../ui";
 import { inlineReplyAddresses, type InlineReplyMode } from "../compose/store";
 import { HeldReader, reader } from "../reader";
 import {
-  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type Order, type Rule, type SenderRule, type ThreadMessage, senderPattern,
+  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type Invitation, type Order, type Rule, type SenderRule, type ThreadMessage, senderPattern,
 } from "./store";
 
 export { triage } from "./store";
@@ -224,6 +224,47 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
   );
 }
 
+function clock(at: string | null): string {
+  if (!at) return "";
+  return new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function when(invitation: Invitation): string {
+  if (!invitation.start) return "";
+  const start = new Date(invitation.start);
+  const day = start.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return invitation.allDay ? `${day}, all day` : `${day} ${clock(invitation.start)}–${clock(invitation.end)}`;
+}
+
+/** A clash is a warning: caption size, in the danger colour. */
+const TEXT_CLASH = cx(TYPE.sm, TEXT.danger);
+
+const ANSWERED: Record<string, string> = { accept: "accepted", tentative: "said maybe to", decline: "declined" };
+
+/** What the invitation in front is, and what it clashes with. */
+function InvitationLine(props: { invitation: Invitation }) {
+  const i = () => props.invitation;
+  const clashes = () => i().clashes.map((c) => `${c.subject || "(busy)"} ${clock(c.start)}`).join(", ");
+  return (
+    <View testID="triage-invitation" class="gap-1">
+      <Text class={TEXT.captionStrong}>
+        {i().cancelled
+          ? `Cancelled: ${i().subject}`
+          : [`Invitation: ${when(i())}`, i().location].filter((part) => part !== "").join(" · ")}
+      </Text>
+      <If when={!i().cancelled && i().clashes.length > 0}>
+        <Text testID="triage-clashes" class={TEXT_CLASH}>{`Clashes with ${clashes()}`}</Text>
+      </If>
+      <If when={!i().cancelled && i().clashes.length === 0}>
+        <Text class={TEXT.caption}>Nothing else in your calendar then</Text>
+      </If>
+      <If when={i().response !== "none"}>
+        <Text class={TEXT.caption}>{`You already ${ANSWERED[i().response] ?? "answered"} this`}</Text>
+      </If>
+    </View>
+  );
+}
+
 function Decisions(props: { conversation: Conversation; deadlines: Deadline[] }) {
   // Act and Reply ask for more in the same place: the row is replaced, never covered.
   const row = signal<"decide" | "act" | "bill" | "reply" | "always">("decide");
@@ -242,11 +283,27 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
   };
   return (
     <View>
+      <If when={row() === "decide" && triage.invitation(props.conversation) !== null}>
+        <View class="pb-2">
+          <InvitationLine invitation={triage.invitation(props.conversation)!} />
+        </View>
+      </If>
       <If when={row() === "decide"}>
         <View testID="triage-decisions" class="flex-row flex-wrap items-center gap-2">
+          <If when={invitationOpen(props.conversation)}>
+            <Button
+              testID="triage-accept"
+              variant="primary"
+              label="Accept"
+              disabled={triage.answering(props.conversation)}
+              onPress={() => void triage.respond("accept")}
+            />
+            <Button testID="triage-tentative" label="Tentative" disabled={triage.answering(props.conversation)} onPress={() => void triage.respond("tentative")} />
+            <Button testID="triage-decline" label="Decline" disabled={triage.answering(props.conversation)} onPress={() => void triage.respond("decline")} />
+          </If>
           <Button
             testID="triage-reply-open"
-            variant="primary"
+            variant={invitationOpen(props.conversation) ? "default" : "primary"}
             label="Reply..."
             onPress={() => {
               // A reply answers the newest message, so that is the one shown.
@@ -318,6 +375,12 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
       </If>
     </View>
   );
+}
+
+/** An invitation still to answer: it comes first, and Reply steps back. */
+function invitationOpen(conversation: Conversation): boolean {
+  const invitation = triage.invitation(conversation);
+  return invitation !== null && !invitation.cancelled;
 }
 
 const RULES: { value: Rule; label: string }[] = [

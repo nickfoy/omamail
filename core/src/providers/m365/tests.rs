@@ -6,6 +6,7 @@
 mod actions;
 mod categories;
 mod drafts;
+mod invite;
 mod mail;
 mod signin;
 mod unit;

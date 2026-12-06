@@ -18,7 +18,23 @@ import { deliveryStateOf, sendInlineReply, undoInlineReply, type InlineReplyMode
 import { reader } from "../reader";
 import * as Unsub from "../../mail/message/unsubscribe";
 
-export type Decision = "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel";
+export type Decision = "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel" | "invite";
+export type Response = "accept" | "tentative" | "decline";
+
+/** A meeting request's event, as Outlook's calendar has it. */
+export interface Invitation {
+  subject: string;
+  start: string | null;
+  end: string | null;
+  allDay: boolean;
+  location: string;
+  organizer: Person;
+  /** The answer already given, or `none`. */
+  response: Response | "none";
+  cancelled: boolean;
+  /** Busy time in the calendar that overlaps it. */
+  clashes: { subject: string; start: string | null; end: string | null }[];
+}
 export type Order = "newest" | "oldest";
 
 export interface Person {
@@ -124,6 +140,10 @@ const rulesSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; rule
 const threadsSignal = signal<Record<string, Thread>>({});
 /** An earlier message shown in place of the newest, by mailbox and conversation. */
 const viewingSignal = signal<{ key: string; id: string } | null>(null);
+/** The newest message's invitation, by mailbox and message: `null` when it is not one. */
+const invitationsSignal = signal<Record<string, { state: "loading" | "ready"; invitation: Invitation | null }>>({});
+/** An answer on its way to the calendar, by mailbox and conversation. */
+const answeringSignal = signal("");
 /** Replies being written, by mailbox and conversation: kept while the run lasts. */
 const draftsSignal = signal<Record<string, string>>({});
 interface Pending {
@@ -429,6 +449,37 @@ export const triage = {
     await loadRules();
   },
 
+  /** The invitation the conversation's newest message carries, read the first time it is asked for. */
+  invitation(conversation: Conversation): Invitation | null {
+    const accountId = accountIdSignal();
+    const key = `${accountId}\n${conversation.latestId}`;
+    const found = invitationsSignal()[key];
+    if (!found) untracked(() => void loadInvitation(accountId, conversation.latestId));
+    return found?.invitation ?? null;
+  },
+  answering: (conversation: Conversation) => answeringSignal() === draftKey(accountIdSignal(), conversation),
+  /**
+   * Answers the invitation in front through Outlook's calendar (the organiser
+   * gets Outlook's own response), then archives the conversation.
+   */
+  async respond(response: Response) {
+    const accountId = untracked(() => accountIdSignal());
+    const conversation = untracked(() => triage.current());
+    if (!conversation || untracked(() => answeringSignal()) !== "") return;
+    const key = draftKey(accountId, conversation);
+    answeringSignal.set(key);
+    try {
+      await call("m365.respond", { accountId, messageId: conversation.latestId, response });
+    } catch (error) {
+      answeringSignal.set("");
+      toast({ kind: "error", title: "Your answer did not reach the calendar", description: message(error) });
+      return;
+    }
+    answeringSignal.set("");
+    // Still in front: nothing else has moved the run on while the answer went.
+    if (untracked(() => triage.current())?.threadId === conversation.threadId) triage.decide("invite");
+  },
+
   /** The earlier messages of a conversation, read from the store the first time they are asked for. */
   earlier(conversation: Conversation): Thread {
     const accountId = accountIdSignal();
@@ -510,6 +561,9 @@ export const triage = {
     }
     putBack(step);
     if (step.kind === "skip") return;
+    if (step.kind === "invite") {
+      toast({ kind: "info", title: "Your answer to the invitation stays sent", description: "The conversation is back in the Inbox." });
+    }
     if (step.rule) {
       void call("triage.rule", { pattern: step.rule.pattern, rule: step.rule.prior }).then(
         () => { if (untracked(() => rulesSignal()).state !== "idle") void loadRules(); },
@@ -533,6 +587,18 @@ export const triage = {
 
 function draftKey(accountId: string, conversation: Conversation): string {
   return `${accountId}\n${conversation.threadId}`;
+}
+
+async function loadInvitation(accountId: string, messageId: string) {
+  const key = `${accountId}\n${messageId}`;
+  invitationsSignal.set({ ...untracked(() => invitationsSignal()), [key]: { state: "loading", invitation: null } });
+  let invitation: Invitation | null = null;
+  try {
+    invitation = (await call<{ invitation: Invitation | null }>("m365.invitation", { accountId, messageId })).invitation ?? null;
+  } catch {
+    // Not knowing is the same as no invitation: the other decisions are all still there.
+  }
+  invitationsSignal.set({ ...untracked(() => invitationsSignal()), [key]: { state: "ready", invitation } });
 }
 
 async function loadThread(accountId: string, conversation: Conversation) {
