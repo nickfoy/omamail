@@ -17,7 +17,7 @@ import { toast } from "../../ui";
 import { deliveryStateOf, sendInlineReply, undoInlineReply, type InlineReplyMode } from "../compose/store";
 import { reader } from "../reader";
 
-export type Decision = "noise" | "digest" | "know" | "order" | "act" | "watch" | "travel";
+export type Decision = "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel";
 export type Order = "newest" | "oldest";
 
 export interface Person {
@@ -205,7 +205,7 @@ export const triage = {
     });
   },
 
-  /** Applies a decision to the conversation in front; `due` is Act's deadline. */
+  /** Applies a decision to the conversation in front; `due` is Act's or Bill's deadline. */
   decide(decision: Decision, due?: string) {
     const accountId = untracked(() => accountIdSignal());
     const q = untracked(() => queueOf(accountId));

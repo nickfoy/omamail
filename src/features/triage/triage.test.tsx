@@ -134,6 +134,21 @@ test("triage Orders archives the conversation for Orders & Receipts", async () =
   expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("order");
 });
 
+test("triage Finance files the conversation, and Bill asks when to pay it", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-finance");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("finance");
+  await settle();
+  await app.press("id:triage-bill");
+  await app.waitFor("text:Pay by");
+  await app.press("id:triage-due-tomorrow");
+  await app.waitFor("text:Subject 3");
+  const bill = calls.filter((c) => c.method === "triage.decide")[1]?.params;
+  expect(bill.decision).toBe("bill");
+  expect(bill.due).toBe("2026-12-08T17:00:00Z");
+});
+
 test("triage Act asks for the deadline in place of the decision row", async () => {
   const { app, calls } = await start();
   await app.press("id:triage-act");

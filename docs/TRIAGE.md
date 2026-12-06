@@ -23,7 +23,7 @@ choose, write and prepare; they never send.
 | R04 | One decision per conversation, from the most recent message | [Conversations](#conversations) |
 | R05 | Decisions: Noise, Reply, Act, Watch, Skip | [Inbox decisions](#inbox-decisions) |
 | R06 | Every sent message gets a follow-up; Outbox management matters as much as Inbox | [Sent follow-ups](#sent-follow-ups) |
-| R07 | Archived mail is naked: no categories, no flags | [Naked archive](#archiving-is-naked) |
+| R07 | Archived mail is naked: no flags and no state categories; at most one kind category | [Naked archive](#archiving-is-naked) |
 | R08 | Pre-triage, then confirm in batches | [Automation and pre-triage](#automation-and-pre-triage) |
 | R09 | Learn from mail history on day one; explicit sender rules | [Learning](#learning-and-confidence) |
 | R10 | Delegate a conversation to a teammate (loop in or forward) or to Hermes (Dale), without losing sight of the ask | [Delegate](#delegate) |
@@ -51,7 +51,9 @@ it.
 | Watch | Inbox | `Watch` | none |
 | Delegated | Inbox | `Delegated` | flagged, due = when to check back |
 | Travel, trip not over | Inbox | `Travel` | none |
-| Done (Noise, replied, captured for Digest, Orders & Receipts, trip over) | Archive | **none** | **none** |
+| Done (Noise, replied, captured for Digest) | Archive | **none** | **none** |
+| Filed (Finance, Orders, Know, trip over) | Archive | its kind: `Finance`, `Orders`, `Know` or `Travel` | **none** |
+| Bill to pay | Inbox | `Act` and `Finance` | flagged, due = pay by |
 | Waiting on them | Sent Items | `Waiting` | flagged, due = when to chase |
 | I owe them | Sent Items | `Owe` | flagged, due = when I must deliver |
 
@@ -71,9 +73,11 @@ A decision applies to **every queued message of the conversation** (R04).
 |---|---|
 | **Noise** | Archive, naked. Mark read. |
 | **Digest** | Captured for today's [Digest](#daily-digest), then archived naked. One click on *Always* makes it a sender rule. |
-| **Know** | Information worth keeping: archived naked and marked read, and saved to Hermes's memory (the Obsidian vault) with a short summary, for you and Dale to find later. Until the Hermes link exists (phase 7) the decision is kept and the save waits. |
+| **Know** | Information worth keeping: archived with the `Know` category and marked read, and saved to Hermes's memory (the Obsidian vault) with a short summary, for you and Dale to find later. Until the Hermes link exists (phase 7) the decision is kept and the save waits. |
 | **Travel** | Category `Travel` (TripIt picks the mail up by Inbox Sync); stays in the Inbox until the trip is over, then archived naked. |
-| **Orders** | Receipts, order confirmations, shipping and delivery notices: added to its order in [Orders & Receipts](#orders--receipts); archived naked. |
+| **Orders** | Receipts, order confirmations, shipping and delivery notices: added to its order in [Orders & Receipts](#orders--receipts); archived with the `Orders` category. |
+| **Finance** | Statements and other money mail with nothing to do: archived with the `Finance` category, so you know you have it and can find it. |
+| **Bill** | A bill to pay: Pay-by row (the deadlines); categories `Act` and `Finance` and a follow-up flag due on that day. Stays in the Inbox until paid, then filed as Finance. |
 | **Reply** | Reply row: suggestions, already written. Choose one, edit inline (typing or voice), press a split **Send** that also sets the follow-up. Then archive, naked. Nothing goes to Drafts. |
 | **Act** | Deadline row. Category `Act` + follow-up flag due on the deadline. Stays in the Inbox. |
 | **Watch** | Category `Watch`; stays in the Inbox; on the watch list. |
@@ -157,10 +161,24 @@ open items so they show on the phone.
 
 ## Archiving is naked
 
-R07. Whenever Omamail archives a conversation, for any reason, every category
-and follow-up flag on its messages is removed first. Mail archived from Outlook
-or the phone is swept by the background runner, which clears leftovers in the
-Archive folder.
+R07. Whenever Omamail archives a conversation, for any reason, its follow-up
+flags and every category that says something is still open are removed first,
+so finished mail never looks unfinished anywhere.
+
+| Categories | Meaning | On archived mail |
+|---|---|---|
+| **State**: `Act`, `Watch`, `Delegated`, `Waiting`, `Owe` | something is open | always removed, with the flag |
+| **Kind**: `Finance`, `Orders`, `Know`, `Travel` | what the mail is | kept: one per message |
+
+Outlook's own colour categories are removed too. A kind lets filed mail be found
+in Outlook on any device (the M365 provider has no folders of its own), and it is
+what the Finance, Orders & Receipts and Know views read. Mail archived from
+Outlook or the phone is swept by the background runner, which clears leftover
+state categories and flags in the Archive folder.
+
+In the M365 provider, archiving clears categories unless the request names the
+ones to keep (`m365.modify` with `removeLabelIds: ["INBOX"]` and `categories`);
+a flag is never kept.
 
 ## Screener
 
@@ -691,10 +709,11 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   Original and Plain modes and picture rules as the mail view, the invitation
   card and attachments, without the list's actions and without marking it read.
 - Buttons: **Noise**, **Digest** (archived like Noise; the decision is kept for
-  the Daily Digest, which is built in phase 4), **Know** (archived like Noise;
-  the decision waits for the Hermes link to save it to memory), **Orders**
-  (archived like Noise; the decision is kept for the Orders & Receipts view,
-  phase 4), **Act...** (the deadline row replaces the decision row:
+  the Daily Digest, which is built in phase 4), **Know** (marked read and
+  filed under `Know`; the decision waits for the Hermes link to save it to
+  memory), **Orders** (filed under `Orders`; the decision is kept for the
+  Orders & Receipts view, phase 4), **Finance** (filed under `Finance`),
+  **Bill...** (Pay by: `Act` and `Finance` with a flag), **Act...** (the deadline row replaces the decision row:
   Today, Tomorrow, +2, This Week, Next Week, each with its day), **Watch**,
   **Travel**, **Skip**. **Undo** takes back the run's steps, last first.
 - `triage.queue {accountId, order?}` reads the Inbox (up to its newest 1,000
@@ -774,6 +793,12 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-05: Added Travel and Orders & Receipts (grouped by order, archived on
   arrival). Trips live in TripIt; travel mail must reach TripIt and stays in the
   Inbox until its trip is completed, then is archived.
+- 2026-12-06: Archived mail keeps one **kind** category (`Finance`, `Orders`,
+  `Know`, `Travel`); state categories and flags are still always removed.
+  Added **Finance** (statements: filed, nothing to do) and **Bill** (Act and
+  Finance with a pay-by date). The three new categories were added to all four
+  mailboxes: Finance green (`preset4`), Orders brown (`preset2`), Know
+  cranberry (`preset9`).
 - 2026-12-06: The Receipt button is labelled **Orders**: it takes order
   confirmations and shipping notices as well as receipts.
 - 2026-12-06: Added **Know**: save a conversation's information to Hermes's

@@ -845,6 +845,18 @@ async fn categories_and_a_follow_up_with_its_due_date_are_one_patch_per_message(
         )
     );
     assert_eq!(moved.0, "POST");
+    // Archived with the categories that say what kind of mail it is: those stay, the flag goes.
+    let filed = json!({"ids": [oid(3)], "removeLabelIds": ["INBOX"], "categories": ["Finance"]});
+    assert_eq!(
+        world.call("m365.modify", filed).await.unwrap(),
+        answer(&[oid(3)], &[], None)
+    );
+    let sent = writes(&world);
+    assert_eq!(
+        sent[4].2,
+        json!({"categories": ["Finance"], "flag": {"flagStatus": "notFlagged"}})
+    );
+    assert_eq!(sent[5].0, "POST");
 }
 
 #[tokio::test]
@@ -855,8 +867,7 @@ async fn a_category_or_follow_up_graph_cannot_take_is_refused_before_any_request
     for change in [
         // The same flag twice.
         json!({"ids": [oid(1)], "addLabelIds": ["STARRED"], "followUp": {"status": "notFlagged"}}),
-        // Archived mail is naked: no category and no flag go with it.
-        json!({"ids": [oid(1)], "removeLabelIds": ["INBOX"], "categories": ["Act"]}),
+        // Archived mail is naked: no flag goes with it.
         json!({"ids": [oid(1)], "removeLabelIds": ["INBOX"], "addLabelIds": ["STARRED"]}),
         json!({"ids": [oid(1)], "removeLabelIds": ["INBOX"], "followUp": {"status": "complete"}}),
         // A due date only goes with a flag, and must be a real time.

@@ -9,9 +9,12 @@
 //! - `decide {accountId, threadId, ids, decision, due?}` applies one decision to a conversation's
 //!   queued messages: `noise` archives naked and marks read; `digest` does the same and keeps the
 //!   decision, which is what the Daily Digest is built from; `know` does the same and keeps the
-//!   decision until the conversation is saved to Hermes's memory; `order` (receipts, order
-//!   confirmations, shipping and delivery notices) does the same for Orders & Receipts; `act` adds the `Act` category and a
-//!   follow-up flag due at `due`; `watch` and `travel` add their category. Each message it applied
+//!   decision until the conversation is saved to Hermes's memory, and files it under the `Know`
+//!   category; `order` (receipts, order confirmations, shipping and delivery notices) and `finance`
+//!   (statements and other money mail with nothing to do) do the same under `Orders` and `Finance`.
+//!   Archived mail keeps only that one category: never one that says something is open, never a
+//!   flag. `act` adds the `Act` category and a follow-up flag due at `due`; `bill` (a bill to pay)
+//!   adds `Act` and `Finance` and the same flag; `watch` and `travel` add their category. Each message it applied
 //!   to is recorded with what it was before. Answers `{decisionIds, succeededIds, failedIds, error}`.
 //! - `undo {accountId, decisionIds}` puts those messages back as they were: in the Inbox, with their
 //!   read state, categories and flag. Answers `{succeededIds, failedIds, error}`.
@@ -248,17 +251,43 @@ pub(super) fn change(
 ) -> Result<Value, &'static str> {
     Ok(match decision {
         // Digest mail is read later in the Digest, from the Archive: it leaves the Inbox as Noise does.
-        // Know mail goes to Hermes's memory from the record kept here; the mail itself is done.
-        // Order mail is read in Orders & Receipts, grouped by order from the record kept here.
-        "noise" | "digest" | "know" | "order" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+        "noise" | "digest" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+        // Filed: archived with the one category that says what kind of mail it is, so it can be
+        // found by it in Outlook. Know mail also goes to Hermes's memory from the record kept here.
+        "finance" | "order" | "know" => json!({
+            "removeLabelIds": ["INBOX", "UNREAD"],
+            "categories": [kind(decision)],
+        }),
         "act" => json!({
             "categories": with(&prior.categories, "Act"),
+            "followUp": {"status": "flagged", "due": due.ok_or(INVALID)?},
+        }),
+        // A bill to pay: chased as Act until it is paid, and filed as Finance already.
+        "bill" => json!({
+            "categories": with(&with(&prior.categories, "Act"), "Finance"),
             "followUp": {"status": "flagged", "due": due.ok_or(INVALID)?},
         }),
         "watch" => json!({"categories": with(&prior.categories, "Watch")}),
         "travel" => json!({"categories": with(&prior.categories, "Travel")}),
         _ => return Err(INVALID),
     })
+}
+
+/// The category a filed decision leaves on archived mail.
+pub(super) fn kind(decision: &str) -> &'static str {
+    match decision {
+        "finance" => "Finance",
+        "order" => "Orders",
+        _ => "Know",
+    }
+}
+
+/// The decisions that take a conversation out of the Inbox.
+pub(super) fn archives(decision: &str) -> bool {
+    matches!(
+        decision,
+        "noise" | "digest" | "know" | "order" | "finance" | "reply"
+    )
 }
 
 /// The `m365.modify` change that puts a message back as `detail` recorded it.
@@ -271,7 +300,7 @@ pub(super) fn restore(decision: &str, detail: &Value) -> Value {
             prior["flagDue"].as_str(),
         ),
     });
-    if matches!(decision, "noise" | "digest" | "know" | "order") {
+    if archives(decision) {
         let mut add = vec!["INBOX"];
         if prior["unread"] == true {
             add.push("UNREAD");
@@ -316,7 +345,7 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         Some(Value::String(due)) if DateTime::parse_from_rfc3339(due).is_ok() => Some(due.as_str()),
         Some(_) => return Err(INVALID),
     };
-    if (decision == "act") != due.is_some() {
+    if matches!(decision, "act" | "bill") != due.is_some() {
         return Err(INVALID);
     }
     let mut store = Store::open()?;
@@ -692,10 +721,36 @@ mod tests {
             })
         );
         assert_eq!(restore("digest", &detail), restore("noise", &detail));
-        assert_eq!(restore("know", &detail), restore("noise", &detail));
-        assert_eq!(restore("order", &detail), restore("noise", &detail));
-        assert_eq!(change("order", &prior, None), change("noise", &prior, None));
-        assert_eq!(change("know", &prior, None), change("noise", &prior, None));
+        for filed in ["know", "order", "finance", "digest", "reply"] {
+            assert_eq!(
+                restore(filed, &detail),
+                restore("noise", &detail),
+                "{filed}"
+            );
+        }
+        // Filed mail keeps the one category of its kind, and nothing it had before.
+        assert_eq!(
+            change("finance", &prior, None).unwrap(),
+            json!({"removeLabelIds": ["INBOX", "UNREAD"], "categories": ["Finance"]})
+        );
+        assert_eq!(
+            change("order", &prior, None).unwrap()["categories"],
+            json!(["Orders"])
+        );
+        assert_eq!(
+            change("know", &prior, None).unwrap()["categories"],
+            json!(["Know"])
+        );
+        assert_eq!(
+            change("digest", &prior, None),
+            change("noise", &prior, None)
+        );
+        // A bill is chased and filed at once.
+        assert_eq!(
+            change("bill", &prior, Some("2026-12-11T17:00:00Z")).unwrap(),
+            json!({"categories": ["Blue category", "Act", "Finance"], "followUp": {"status": "flagged", "due": "2026-12-11T17:00:00Z"}})
+        );
+        assert_eq!(change("bill", &prior, None), Err(INVALID));
         let plain = json!({"prior": {"unread": false, "categories": [], "flagStatus": "notFlagged", "flagDue": null}});
         assert_eq!(
             restore("watch", &plain),

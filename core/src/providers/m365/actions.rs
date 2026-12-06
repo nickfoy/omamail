@@ -10,8 +10,9 @@
 //! had; `[]` clears them) and `followUp` (`{"status":"flagged","due":"<RFC 3339>"}`, `flagged`
 //! without a due date, `complete` or `notFlagged`). Both go in the same `PATCH`. A follow-up and
 //! `STARRED` in one change is `invalid_params`: they are the same flag. Archiving (remove `INBOX`)
-//! leaves mail naked: the same `PATCH` clears its categories and flag, and asking to archive with a
-//! category or a flag is `invalid_params`. Moving it back to the Inbox does not restore them.
+//! leaves mail naked: the same `PATCH` clears its flag and its categories, except the categories the
+//! request names, and asking to archive with a flag is `invalid_params`. Moving it back to the Inbox
+//! does not restore them.
 //!
 //! The answer `{succeededIds, failedIds, error}` names every requested id once, in request order.
 //! `failedIds` means "not confirmed", never "not applied": an unknown outcome is not retried and the
@@ -107,23 +108,21 @@ fn follow_up(value: Option<&Value>) -> Result<Option<FollowUp>, &'static str> {
     }
 }
 
-/// Archived mail is naked: archiving also clears the message's categories and follow-up flag, in
-/// the same `PATCH` as any other update, before the move. Asking to archive mail while giving it a
-/// category or a flag (`STARRED`, `flagged` or `complete`) is `invalid_params`.
+/// Archived mail is naked: archiving also clears the message's follow-up flag and its categories,
+/// in the same `PATCH` as any other update, before the move. Categories the request names are what
+/// the message keeps instead (what kind of mail it is, never that something is still open); with
+/// none named it keeps none. Asking to archive mail while giving it a flag (`STARRED`, `flagged` or
+/// `complete`) is `invalid_params`.
 fn naked(plan: &mut Plan) -> Result<(), &'static str> {
-    let kept_category = plan
-        .categories
-        .as_ref()
-        .is_some_and(|names| !names.is_empty());
     let kept_flag = plan.flag == Some(true)
         || matches!(
             plan.follow_up,
             Some(FollowUp::Flagged(_) | FollowUp::Complete)
         );
-    if kept_category || kept_flag {
+    if kept_flag {
         return Err(INVALID);
     }
-    plan.categories = Some(Vec::new());
+    plan.categories.get_or_insert_with(Vec::new);
     if plan.flag.is_none() {
         plan.follow_up = Some(FollowUp::NotFlagged);
     }

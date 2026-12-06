@@ -168,14 +168,15 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
 
 function Decisions(props: { conversation: Conversation; deadlines: Deadline[] }) {
   // Act and Reply ask for more in the same place: the row is replaced, never covered.
-  const row = signal<"decide" | "act" | "reply">("decide");
+  const row = signal<"decide" | "act" | "bill" | "reply">("decide");
   effect(() => {
     props.conversation.threadId;
     untracked(() => row.set("decide"));
   });
   const act = (due: string) => {
+    const decision = row() === "bill" ? "bill" : "act";
     row.set("decide");
-    triage.decide("act", due);
+    triage.decide(decision, due);
   };
   return (
     <View>
@@ -189,12 +190,14 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
           <Button testID="triage-watch" label="Watch" onPress={() => triage.decide("watch")} />
           <Button testID="triage-travel" label="Travel" onPress={() => triage.decide("travel")} />
           <Button testID="triage-order" label="Orders" onPress={() => triage.decide("order")} />
+          <Button testID="triage-finance" label="Finance" onPress={() => triage.decide("finance")} />
+          <Button testID="triage-bill" label="Bill..." onPress={() => row.set("bill")} />
           <Button testID="triage-skip" variant="ghost" label="Skip" onPress={() => triage.skip()} />
         </View>
       </If>
-      <If when={row() === "act"}>
+      <If when={row() === "act" || row() === "bill"}>
         <View testID="triage-deadlines" class="flex-row flex-wrap items-center gap-2">
-          <Text class={TEXT.caption}>Act by</Text>
+          <Text class={TEXT.caption}>{row() === "bill" ? "Pay by" : "Act by"}</Text>
           <Each of={props.deadlines} key={(d: Deadline) => d.id}>
             {(d: () => Deadline) => (
               <Button
