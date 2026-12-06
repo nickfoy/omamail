@@ -67,3 +67,43 @@ async fn a_category_graph_cannot_take_is_refused_before_any_request() {
     }
     assert!(world.fake.graph().is_empty());
 }
+
+#[tokio::test]
+async fn a_category_is_recoloured_or_removed_by_name_and_an_unknown_name_is_missing() {
+    isolated!();
+    let world = World::new().await;
+    world.fake.state().categories = vec![
+        ("Travel".into(), "preset17".into()),
+        ("FYI".into(), "preset18".into()),
+        ("Reply".into(), "none".into()),
+    ];
+    let recolor = json!({"categories": [
+        {"name": "travel", "color": "preset5"},
+        {"name": "Owe", "color": "preset7"},
+    ]});
+    assert_eq!(
+        world.call("m365.recolorCategories", recolor).await.unwrap(),
+        json!({"changed": ["travel"], "missing": ["Owe"], "failed": [], "error": null})
+    );
+    let remove = json!({"names": ["FYI", "Reply", "FYI", "Finance"]});
+    assert_eq!(
+        world.call("m365.removeCategories", remove).await.unwrap(),
+        json!({"changed": ["FYI", "Reply"], "missing": ["Finance"], "failed": [], "error": null})
+    );
+    assert_eq!(
+        world.fake.state().categories,
+        vec![("Travel".to_owned(), "preset5".to_owned())]
+    );
+    for asked in [
+        json!({"names": []}),
+        json!({"names": ["A\nB"]}),
+        json!({"categories": [{"name": "Travel"}]}),
+    ] {
+        let method = if asked.get("names").is_some() {
+            "m365.removeCategories"
+        } else {
+            "m365.recolorCategories"
+        };
+        assert_eq!(world.call(method, asked).await, Err("invalid_params"));
+    }
+}

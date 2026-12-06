@@ -363,6 +363,25 @@ impl State {
                     json!({"id": name, "displayName": name, "color": color}),
                 )
             }
+            ("PATCH", ["outlook", "masterCategories", id]) => {
+                let color = req.json()["color"].as_str().unwrap().to_owned();
+                match self.categories.iter_mut().find(|(n, _)| n == id) {
+                    Some(entry) => {
+                        entry.1 = color;
+                        Resp::json(200, json!({}))
+                    }
+                    None => missing(),
+                }
+            }
+            ("DELETE", ["outlook", "masterCategories", id]) => {
+                match self.categories.iter().position(|(n, _)| n == id) {
+                    Some(at) => {
+                        self.categories.remove(at);
+                        Resp::status(204)
+                    }
+                    None => missing(),
+                }
+            }
             ("POST", ["sendMail"]) => {
                 self.sent.push(req.body.clone());
                 Resp::status(202)

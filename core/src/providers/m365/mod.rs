@@ -41,6 +41,8 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         }
         "m365.categories" => Box::pin(categories::categories(params)).await,
         "m365.addCategories" => Box::pin(categories::add(params)).await,
+        "m365.recolorCategories" => Box::pin(categories::recolor(params)).await,
+        "m365.removeCategories" => Box::pin(categories::remove(params)).await,
         "m365.send" => Box::pin(send::send(params)).await,
         "m365.saveDraft" => Box::pin(drafts::save(params)).await,
         "m365.deleteDraft" => Box::pin(drafts::delete(params)).await,

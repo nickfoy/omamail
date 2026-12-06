@@ -200,6 +200,8 @@ pub const ALL: &[&str] = &[
     "m365.untrash",
     "m365.categories",
     "m365.addCategories",
+    "m365.recolorCategories",
+    "m365.removeCategories",
     "m365.send",
     "m365.saveDraft",
     "m365.deleteDraft",
