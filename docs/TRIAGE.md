@@ -71,6 +71,7 @@ A decision applies to **every queued message of the conversation** (R04).
 |---|---|
 | **Noise** | Archive, naked. Mark read. |
 | **Digest** | Captured for today's [Digest](#daily-digest), then archived naked. One click on *Always* makes it a sender rule. |
+| **Know** | Information worth keeping: archived naked and marked read, and saved to Hermes's memory (the Obsidian vault) with a short summary, for you and Dale to find later. Until the Hermes link exists (phase 7) the decision is kept and the save waits. |
 | **Travel** | Category `Travel` (TripIt picks the mail up by Inbox Sync); stays in the Inbox until the trip is over, then archived naked. |
 | **Receipt** | Added to its order in [Orders & Receipts](#orders--receipts); archived naked. |
 | **Reply** | Reply row: suggestions, already written. Choose one, edit inline (typing or voice), press a split **Send** that also sets the follow-up. Then archive, naked. Nothing goes to Drafts. |
@@ -690,7 +691,8 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   Original and Plain modes and picture rules as the mail view, the invitation
   card and attachments, without the list's actions and without marking it read.
 - Buttons: **Noise**, **Digest** (archived like Noise; the decision is kept for
-  the Daily Digest, which is built in phase 4), **Act...** (the deadline row replaces the decision row:
+  the Daily Digest, which is built in phase 4), **Know** (archived like Noise;
+  the decision waits for the Hermes link to save it to memory), **Act...** (the deadline row replaces the decision row:
   Today, Tomorrow, +2, This Week, Next Week, each with its day), **Watch**,
   **Travel**, **Skip**. **Undo** takes back the run's steps, last first.
 - `triage.queue {accountId, order?}` reads the Inbox (up to its newest 1,000
@@ -722,7 +724,7 @@ Hermes. A setting can restrict AI work per mailbox.
 | 4. Pre-triage and filing kinds | Background runner; bands and piles with Accept all; Auto-triaged review; thresholds with replay; guard rails; Watch desktop notifications; Daily Digest; Travel to TripIt with archive after the trip; Orders & Receipts view; exceptions | R03, R08, R18, R19, R20 |
 | 5. Outbox and commitments | Commitment ledger; Delegate to teammates (loop in, forward with a note), team list, Delegated view and done detection; Sent and Follow-ups queues; follow-ups for sends outside Triage; auto-clear on reply; Nudge/Extend/Done; Act, Watch, Follow-ups and Commitments views; client response clocks | R06, R11, R14 |
 | 6. Grounded replies and voice | Calendar availability; past threads; Odoo; style model from edits; Revise field and mic; business receipts to Odoo | R12, R16, R19, R20 |
-| 7. Hermes | MCP/CLI for Hermes; Delegate to Dale and Ready to send; Hermes send guard; morning brief; Watch updates, clock alerts and the Digest to Dale; Digest *Save* to Hermes memory; Hermes memory as reply context | R10, R11 (brief), R18 (Hermes) |
+| 7. Hermes | MCP/CLI for Hermes; Delegate to Dale and Ready to send; Hermes send guard; morning brief; Watch updates, clock alerts and the Digest to Dale; Digest *Save* and Know to Hermes memory; Hermes memory as reply context | R10, R11 (brief), R18 (Hermes) |
 | 8. Teams and filing | Teams chats in the queues; filing into folders | R17 |
 
 Phase 2 is usable on its own. Phase 3 is early on purpose: history bootstrap is
@@ -754,6 +756,8 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-05: Added Travel and Orders & Receipts (grouped by order, archived on
   arrival). Trips live in TripIt; travel mail must reach TripIt and stays in the
   Inbox until its trip is completed, then is archived.
+- 2026-12-06: Added **Know**: save a conversation's information to Hermes's
+  memory and archive it.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
   by the AI for the end of the day.
 

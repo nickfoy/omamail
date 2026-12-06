@@ -97,6 +97,13 @@ test("triage Digest archives the conversation for the Digest and moves on", asyn
   expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("digest");
 });
 
+test("triage Know archives the conversation to be saved to Hermes's memory", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-know");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("know");
+});
+
 test("triage Act asks for the deadline in place of the decision row", async () => {
   const { app, calls } = await start();
   await app.press("id:triage-act");
