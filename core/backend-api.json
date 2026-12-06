@@ -215,7 +215,8 @@
     "triage.historyStatus",
     "triage.queue",
     "triage.decide",
-    "triage.undo"
+    "triage.undo",
+    "triage.replied"
   ],
   "contractCases": [
     {

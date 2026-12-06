@@ -1566,6 +1566,81 @@ export async function sendProposalDraft(saved: unknown, sendId: string): Promise
   return ok ? { ok } : { ok, error: "Could not queue the email. Try again." };
 }
 
+// ------------------------------------------------------- inline replies
+
+export type InlineReplyMode = "reply" | "replyAll";
+
+/** Who a reply written outside the composer (Triage) goes to and is sent
+ * from: what the composer would fill in for the same message. */
+export function inlineReplyAddresses(accountId: string, summary: any, mode: InlineReplyMode) {
+  const fields = Recipients.replyFields(summary, mode, ownReplyAddresses(accountId));
+  const choice = Senders.preferredSendAs(fromCandidates(accountId), [...(summary?.to ?? []), ...(summary?.cc ?? [])]);
+  return {
+    from: choice ? String(choice.email || "") : composeHost().ownAddressFor(accountId),
+    to: fields.to,
+    cc: fields.cc,
+  };
+}
+
+function newMessageId(from: string): string {
+  const at = from.lastIndexOf("@");
+  const host = at >= 0 ? from.slice(at + 1).replace(/[^A-Za-z0-9.-]/g, "") : "";
+  const random = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  return `<${random}.triage@${host || "omamail.invalid"}>`;
+}
+
+/**
+ * Sends a reply written inline (Triage) when the user presses Send: the
+ * recipients, sign-off and quote the composer would use, through the
+ * mailbox's own outbox with its undo window, never through Drafts. Undo or a
+ * failed send brings it back as a draft in the composer. Answers the
+ * Message-ID the reply carries, so its copy in Sent can be found.
+ */
+export async function sendInlineReply(request: {
+  accountId: string; summary: any; originalBody: string; mode: InlineReplyMode; text: string; sendId: string;
+}): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+  const { accountId, summary } = request;
+  if (!app.accounts().some((a) => a.id === accountId)) return { ok: false, error: "This mailbox is unavailable." };
+  if (request.text.trim() === "") return { ok: false, error: "Write the reply first" };
+  const addresses = inlineReplyAddresses(accountId, summary, request.mode);
+  if (addressList(addresses.to) === "") return { ok: false, error: "This message has no one to reply to" };
+  let placed: { body?: string; quote?: string; replySubject?: string };
+  try {
+    placed = await call("message.composeText", {
+      signature: composeHost().signatureFor(accountId).text, quote: "", summary, body: request.originalBody,
+    });
+  } catch {
+    return { ok: false, error: "Could not prepare the message text" };
+  }
+  const draft = Draft.restore({
+    accountId, mode: request.mode, replyMessageId: String(summary?.id || ""),
+    fromEmail: addresses.from, fromWasChosen: true, to: addresses.to, cc: addresses.cc, ccVisible: addresses.cc !== "",
+    subject: String(placed?.replySubject || ""), body: request.text.trim() + String(placed?.body || ""),
+    bodyQuote: String(placed?.quote || ""), bodyWasEdited: true, userModified: true,
+    threadId: String(summary?.threadId || ""), inReplyTo: String(summary?.messageId || ""),
+  });
+  let fields: ReturnType<typeof composeFields>;
+  try {
+    fields = composeFields(Draft.fieldsForDraft(draft), accountId, true);
+  } catch (error) {
+    return { ok: false, error: String((error as Error).message) };
+  }
+  const messageId = newMessageId(fields.from || addresses.from);
+  const withId: ReturnType<typeof composeFields> = Object.assign({}, fields, { messageId });
+  const ok = await queueSend(request.sendId, withId, accountId, draft);
+  return ok ? { ok, messageId } : { ok, error: "Could not queue the email. Try again." };
+}
+
+/** Takes back inline reply `sendId` while it is in its undo window; it
+ * returns to the composer as a draft. False once it has gone. */
+export function undoInlineReply(accountId: string, sendId: string): boolean {
+  const queue = queuesSignal().get(accountId);
+  if (!queue) return false;
+  return queue.undo(sendId, (id) => {
+    if (id) restoreParkedDraft(id, false);
+  });
+}
+
 /** Where the outbox has `sendId` got to, as its mailbox's queue last heard. */
 export function deliveryStateOf(accountId: string, sendId: string): string {
   const queue = queuesSignal().get(String(accountId || ""));

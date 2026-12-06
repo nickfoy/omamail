@@ -4,10 +4,18 @@
 // deadline choices, `triage.decide` changes the mailbox and records the
 // decision, `triage.undo` puts it back. A decision leaves the screen at once
 // and its request follows; a refused one comes back where it was.
-import { batch, signal, untracked } from "nsh";
+//
+// A reply is written here and sent by the user's press through the mailbox's
+// outbox (its undo window included), never through Drafts. Only once the
+// outbox says it went is the conversation archived and the copy in Sent
+// given its follow-up (`triage.replied`); an undone or failed send brings the
+// conversation back, and the reply opens in the composer.
+import { batch, effect, signal, untracked } from "nsh";
 import { app, type AccountRef } from "../../app/store";
 import { call } from "../../backend/client";
 import { toast } from "../../ui";
+import { deliveryStateOf, sendInlineReply, undoInlineReply, type InlineReplyMode } from "../compose/store";
+import { reader } from "../reader";
 
 export type Decision = "noise" | "digest" | "know" | "order" | "act" | "watch" | "travel";
 export type Order = "newest" | "oldest";
@@ -49,11 +57,19 @@ export interface Queue {
   at: number;
 }
 
+/** What a sent reply leaves behind: a date to chase them by, or to deliver by. */
+export interface FollowUp {
+  kind: "waiting" | "owe";
+  due: string;
+}
+
 interface Step {
   accountId: string;
   conversation: Conversation;
   at: number;
-  kind: "skip" | Decision;
+  kind: "skip" | "reply" | Decision;
+  /** A reply's send, while the outbox may still hold it. */
+  sendId?: string;
   /** The decision's rows, once the backend has answered. */
   decisionIds: Promise<number[]>;
 }
@@ -64,6 +80,17 @@ const queues = signal<Record<string, Queue>>({});
 const accountIdSignal = signal("");
 const orderSignal = signal<Order>("newest");
 const undoSignal = signal<Step[]>([]);
+/** Replies being written, by mailbox and conversation: kept while the run lasts. */
+const draftsSignal = signal<Record<string, string>>({});
+interface Pending {
+  step: Step;
+  messageId: string;
+  followUp: FollowUp | null;
+}
+/** Replies handed to the outbox and not yet settled, by send id. */
+const pendingSignal = signal<Record<string, Pending>>({});
+let sendSerial = 0;
+let watching = false;
 
 /** A press lands on the conversation it was aimed at: presses right after a
  * decision, before the next one can have been read, are dropped. */
@@ -95,6 +122,12 @@ function message(error: unknown): string {
   return text || "Something went wrong";
 }
 
+/** The conversations whose reply is on its way: they are out of the queue until it settles. */
+function inFlight(accountId: string): Set<string> {
+  const pending = Object.values(untracked(() => pendingSignal()));
+  return new Set(pending.filter((p) => p.step.accountId === accountId).map((p) => p.step.conversation.threadId));
+}
+
 async function load(accountId: string) {
   patch(accountId, { state: "loading", error: "" });
   try {
@@ -104,7 +137,7 @@ async function load(accountId: string) {
     );
     patch(accountId, {
       state: "ready",
-      conversations: answer.conversations ?? [],
+      conversations: (answer.conversations ?? []).filter((c) => !inFlight(accountId).has(c.threadId)),
       complete: answer.complete !== false,
       deadlines: answer.deadlines ?? [],
       at: 0,
@@ -137,6 +170,7 @@ export const triage = {
   canUndo: () => undoSignal().length > 0,
   /** Starts a run: every mailbox's queue, the first one with mail in front. */
   async start() {
+    watchSends();
     const accounts = triageAccounts(untracked(() => app.accounts()));
     if (accounts.length === 0) return;
     const chosen = untracked(() => accountIdSignal());
@@ -208,6 +242,54 @@ export const triage = {
     );
   },
 
+  /** The reply being written to the conversation in front. */
+  draft(conversation: Conversation): string {
+    return draftsSignal()[draftKey(accountIdSignal(), conversation)] ?? "";
+  },
+  setDraft(conversation: Conversation, text: string) {
+    const key = draftKey(untracked(() => accountIdSignal()), conversation);
+    draftsSignal.set({ ...untracked(() => draftsSignal()), [key]: text });
+  },
+  /** The message a reply answers is open (its headers are what the reply is built from). */
+  canReply(conversation: Conversation): boolean {
+    return reader.id() === conversation.latestId && !!reader.summary();
+  },
+
+  /** Sends the reply to the conversation in front: the user's press. The
+   * conversation leaves the queue now and is archived when the reply has gone. */
+  async reply(mode: InlineReplyMode, followUp: FollowUp | null): Promise<boolean> {
+    const accountId = untracked(() => accountIdSignal());
+    const q = untracked(() => queueOf(accountId));
+    const conversation = q.conversations[q.at];
+    if (!conversation || Date.now() < quietUntil) return false;
+    const summary = untracked(() => reader.summary());
+    if (untracked(() => reader.id()) !== conversation.latestId || !summary) {
+      toast({ kind: "warning", title: "The message is still opening", description: "Send again in a moment." });
+      return false;
+    }
+    quietUntil = Date.now() + QUIET_MS;
+    const sendId = `triage-${Date.now().toString(36)}-${++sendSerial}`;
+    const sent = await sendInlineReply({
+      accountId, summary, originalBody: untracked(() => reader.bodyText()), mode,
+      text: untracked(() => triage.draft(conversation)), sendId,
+    });
+    if (!sent.ok || !sent.messageId) {
+      toast({ kind: "error", title: "The reply was not sent", description: sent.error ?? "" });
+      return false;
+    }
+    const step: Step = { accountId, conversation, at: q.at, kind: "reply", sendId, decisionIds: Promise.resolve([]) };
+    batch(() => {
+      const now = untracked(() => queueOf(accountId));
+      patch(accountId, { conversations: remove(now.conversations, conversation.threadId) });
+      const drafts = { ...untracked(() => draftsSignal()) };
+      delete drafts[draftKey(accountId, conversation)];
+      draftsSignal.set(drafts);
+      undoSignal.set([...untracked(() => undoSignal()), step]);
+      pendingSignal.set({ ...untracked(() => pendingSignal()), [sendId]: { step, messageId: sent.messageId!, followUp } });
+    });
+    return true;
+  },
+
   /** Takes back the run's last step: the mailbox is put back as it was and the
    * conversation returns to the front of its queue. */
   async undo() {
@@ -215,6 +297,12 @@ export const triage = {
     const step = steps[steps.length - 1];
     if (!step) return;
     undoSignal.set(steps.slice(0, -1));
+    if (step.kind === "reply") {
+      // Only the outbox can take a reply back, and only within its undo window.
+      if (step.sendId && undoInlineReply(step.accountId, step.sendId)) returned(step.sendId, "cancelled");
+      else toast({ kind: "info", title: "That reply has already gone", description: "A sent reply cannot be called back." });
+      return;
+    }
     putBack(step);
     if (step.kind === "skip") return;
     const ids = await step.decisionIds;
@@ -231,6 +319,67 @@ export const triage = {
     }
   },
 };
+
+function draftKey(accountId: string, conversation: Conversation): string {
+  return `${accountId}\n${conversation.threadId}`;
+}
+
+function settle(sendId: string) {
+  const all = { ...untracked(() => pendingSignal()) };
+  const pending = all[sendId];
+  delete all[sendId];
+  pendingSignal.set(all);
+  return pending;
+}
+
+/** Follows each reply through the outbox: sent, it is filed; anything else
+ * brings the conversation back. */
+function watchSends() {
+  if (watching) return;
+  watching = true;
+  effect(() => {
+    for (const [sendId, pending] of Object.entries(pendingSignal())) {
+      const state = deliveryStateOf(pending.step.accountId, sendId);
+      if (state === "sent") untracked(() => void filed(sendId));
+      else if (state === "failed" || state === "unknown" || state === "cancelled") untracked(() => returned(sendId, state));
+    }
+  });
+}
+
+async function filed(sendId: string) {
+  const pending = settle(sendId);
+  if (!pending) return;
+  const { step, messageId, followUp } = pending;
+  try {
+    const answer = await call<{ failedIds: string[]; followUp: string; error?: string | null }>("triage.replied", {
+      accountId: step.accountId, threadId: step.conversation.threadId, ids: step.conversation.ids,
+      messageId, sentAt: new Date().toISOString(), ...(followUp ? { followUp } : {}),
+    });
+    if ((answer.failedIds?.length ?? 0) > 0) {
+      toast({ kind: "error", title: "The reply went, but the conversation was not archived", description: step.conversation.subject });
+    }
+    if (answer.followUp === "notFound" || answer.followUp === "failed") {
+      toast({
+        kind: "warning",
+        title: "The reply went, but its follow-up was not set",
+        description: "Its copy in Sent was not found in time. Flag it in Sent Items.",
+      });
+    }
+  } catch (error) {
+    toast({ kind: "error", title: "The reply went, but filing it failed", description: message(error) });
+  }
+}
+
+function returned(sendId: string, state: string) {
+  const pending = settle(sendId);
+  if (!pending) return;
+  putBack(pending.step);
+  if (state === "unknown") {
+    toast({ kind: "warning", title: "Not sure the reply went", description: "Check Sent Items before replying again." });
+  } else if (state === "failed") {
+    toast({ kind: "error", title: "The reply was not sent", description: "It is back in the composer." });
+  }
+}
 
 function putBack(step: Step) {
   batch(() => {

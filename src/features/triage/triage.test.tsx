@@ -24,7 +24,9 @@ function conversation(n: number, ids: string[]) {
   };
 }
 
-function backend(calls: { method: string; params: any }[]) {
+type Options = { delivered?: boolean };
+
+function backend(calls: { method: string; params: any }[], options: Options = {}) {
   return {
     "omamail-native": {
       "Backend.request": (method: string, params: any) => {
@@ -41,7 +43,28 @@ function backend(calls: { method: string; params: any }[]) {
           case "triage.decide":
             return { result: { decisionIds: params.ids.map((_: string, i: number) => 10 + i), succeededIds: params.ids, failedIds: [], error: null } };
           case "reader.open":
-            return { result: { nativeContent: { body: { text: `The whole of message ${params.id}, well past any preview.`, source: "text" }, attachments: [] }, nativeRender: {} } };
+            return { result: {
+              nativeContent: { body: { text: `The whole of message ${params.id}, well past any preview.`, source: "text" }, attachments: [] },
+              nativeRender: {},
+              nativeSummary: {
+                id: params.id, threadId: "t1", subject: "Subject 1", messageId: "<orig@example.com>",
+                from: { name: "Sender 1", email: "s1@example.com" }, to: [{ email: "me@contoso.com" }], cc: [{ email: "ann@example.com" }],
+              },
+            } };
+          case "message.composeText":
+            return { result: { body: "\n\n-- \nMe\n\n> quoted", quote: "> quoted", replySubject: "Re: Subject 1" } };
+          case "message.compose":
+            return { result: { raw: "UkFX", draftId: "" } };
+          case "outbox.enqueue": {
+            const entry = { id: params.sendId, state: options.delivered ? "sent" : "queued", queuedAt: Date.now(), dueAt: Date.now() + 10_000 };
+            return { result: { snapshot: { accountId: params.accountId, revision: 1, entries: [entry] } } };
+          }
+          case "outbox.undo":
+            return { result: { snapshot: { accountId: params.accountId, revision: 2, entries: [{ id: params.sendId, state: "cancelled" }] }, id: params.sendId } };
+          case "outbox.snapshot":
+            return { result: { accountId: params.accountId, entries: [] } };
+          case "triage.replied":
+            return { result: { succeededIds: params.ids, failedIds: [], decisionIds: [20], sentId: "sent-1", followUp: params.followUp ? "set" : "none", error: null } };
           case "triage.undo":
             return { result: { succeededIds: ["a1", "a2"], failedIds: [], error: null } };
           default:
@@ -57,9 +80,9 @@ function backend(calls: { method: string; params: any }[]) {
   };
 }
 
-async function start() {
+async function start(options: Options = {}) {
   const calls: { method: string; params: any }[] = [];
-  const app = await open("../../../App.tsx", { modules: backend(calls), width: 1280, height: 820, platform: "linux" });
+  const app = await open("../../../App.tsx", { modules: backend(calls, options), width: 1280, height: 820, platform: "linux" });
   await app.waitFor("id:sidebar-triage");
   await app.press("id:sidebar-triage");
   await app.waitFor("text:Subject 1");
@@ -135,4 +158,55 @@ test("triage Skip sends nothing and Undo brings a decided conversation back", as
   await app.waitFor("text:Subject 2");
   await app.waitUntil(() => calls.some((c) => c.method === "triage.undo"));
   expect(calls.find((c) => c.method === "triage.undo")?.params).toEqual({ accountId: "m365:me@contoso.com", decisionIds: [10] });
+});
+
+async function writeReply(app: Awaited<ReturnType<typeof open>>) {
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  await app.press("id:triage-reply-open");
+  await app.waitFor("text:To s1@example.com");
+  await app.type("id:triage-reply-text", "Thanks, Friday works.");
+}
+
+test("triage Reply sends through the outbox, then files the conversation with its follow-up", async () => {
+  const { app, calls } = await start({ delivered: true });
+  await writeReply(app);
+  await app.press("id:triage-send");
+  await app.waitFor("text:Subject 2");
+  const composed = calls.find((c) => c.method === "message.compose")?.params.fields;
+  expect(composed.to).toBe("s1@example.com");
+  expect(composed.subject).toBe("Re: Subject 1");
+  expect(composed.inReplyTo).toBe("<orig@example.com>");
+  expect(composed.body.startsWith("Thanks, Friday works.\n\n-- \nMe")).toBe(true);
+  expect(String(composed.messageId)).toMatch(/^<[a-z0-9]+\.triage@contoso\.com>$/);
+  expect(calls.some((c) => c.method === "outbox.enqueue")).toBe(true);
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
+  const replied = calls.find((c) => c.method === "triage.replied")!.params;
+  expect(replied.ids).toEqual(["a1", "a2"]);
+  expect(replied.messageId).toBe(composed.messageId);
+  expect(replied.followUp.kind).toBe("waiting");
+  // Nothing was decided, drafted or archived by any other path.
+  expect(calls.some((c) => c.method === "triage.decide" || c.method.endsWith("saveDraft"))).toBe(false);
+});
+
+test("triage Reply all copies the other recipients", async () => {
+  const { app, calls } = await start({ delivered: true });
+  await writeReply(app);
+  await app.press("text:Reply all");
+  await app.waitFor("text:To s1@example.com · Cc ann@example.com");
+  await app.press("id:triage-send-plain");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
+  expect(calls.find((c) => c.method === "message.compose")?.params.fields.cc).toBe("ann@example.com");
+  expect(calls.find((c) => c.method === "triage.replied")!.params.followUp).toBe(undefined);
+});
+
+test("triage Undo takes a queued reply back and nothing is filed", async () => {
+  const { app, calls } = await start();
+  await writeReply(app);
+  await app.press("id:triage-send");
+  await app.waitFor("text:Subject 2");
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitUntil(() => calls.some((c) => c.method === "outbox.undo"));
+  await app.waitFor("text:Subject 1");
+  expect(calls.some((c) => c.method === "triage.replied")).toBe(false);
 });

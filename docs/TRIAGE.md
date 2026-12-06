@@ -706,9 +706,23 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   `triage.undo {accountId, decisionIds}` restores that state (Inbox, read
   state, categories, flag). A flag set in another time zone comes back in UTC
   at the same clock time.
+- **Reply...** replaces the decision row with Reply / Reply all, the
+  recipients the composer would use, and an editor; the signature and quote go
+  below the text. **Send · Waiting until <Fri>** (the default follow-up),
+  **Send · no follow-up**, and **Follow-up...** to choose Waiting or Owe and its
+  day. The press sends through the mailbox's outbox with its undo window
+  (`sendInlineReply` in the compose store); nothing goes to Drafts. Triage's
+  Undo takes the reply back while the outbox holds it, and it reopens in the
+  composer. When the outbox says it went, `triage.replied {accountId, threadId,
+  ids, messageId, sentAt, followUp?}` archives the conversation naked (recorded
+  as `reply`) and finds the copy in Sent, by the Message-ID Triage gave the
+  reply or else by conversation, and gives it `Waiting` or `Owe` and a flag due
+  on the day. A failed or uncertain send brings the conversation back. A reply
+  being written is kept while the app runs, per conversation.
 - Travel and Orders show on every conversation for now; showing them only
   when a message looks like one comes with the learning (phase 3).
-- Not yet: earlier messages of the conversation, Reply, Delegate, Priority and
+- Not yet: earlier messages of the conversation, AI reply suggestions, voice,
+  Delegate, Priority and
   the client list, Unsubscribe + Noise forever, Accept/Decline, TLDR, reply
   suggestions, Screener, sender rules.
 

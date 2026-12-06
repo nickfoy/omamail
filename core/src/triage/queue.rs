@@ -408,6 +408,172 @@ pub(super) async fn undo(params: &Value) -> Result<Value, &'static str> {
     Ok(json!({"succeededIds": succeeded, "failedIds": failed, "error": error}))
 }
 
+/// The categories a sent message's follow-up puts on it.
+pub(super) fn follow_up_change(kind: &str, due: &str) -> Result<Value, &'static str> {
+    let category = match kind {
+        "waiting" => "Waiting",
+        "owe" => "Owe",
+        _ => return Err(INVALID),
+    };
+    DateTime::parse_from_rfc3339(due).map_err(|_| INVALID)?;
+    Ok(json!({"categories": [category], "followUp": {"status": "flagged", "due": due}}))
+}
+
+fn bare_id(id: &str) -> String {
+    id.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .to_ascii_lowercase()
+}
+
+/// The copy in Sent of the reply that carries `message_id`; failing that (a server that
+/// rewrote the Message-ID), the newest message of the conversation sent since `since`.
+pub(super) fn sent_copy(
+    summaries: &[Value],
+    message_id: &str,
+    thread: &str,
+    since: &str,
+) -> Option<String> {
+    let wanted = bare_id(message_id);
+    let by_id = summaries.iter().find(|s| {
+        s["messageId"]
+            .as_str()
+            .is_some_and(|m| bare_id(m) == wanted)
+    });
+    let found = by_id.or_else(|| {
+        summaries.iter().find(|s| {
+            s["threadId"].as_str() == Some(thread) && s["date"].as_str().is_some_and(|d| d >= since)
+        })
+    })?;
+    found["id"].as_str().map(str::to_owned)
+}
+
+/// `replied {accountId, threadId, ids, messageId, sentAt, followUp?}`: the reply to a conversation
+/// has been sent (the outbox said so). The conversation's queued messages are archived naked and
+/// marked read, and recorded as `reply`; the reply's copy in Sent is found (Exchange files it a
+/// moment after sending, so this looks a few times) and given its follow-up,
+/// `{kind: "waiting" | "owe", due}`. Answers
+/// `{succeededIds, failedIds, decisionIds, sentId, followUp: "set" | "none" | "notFound" | "failed", error}`.
+pub(super) async fn replied(params: &Value) -> Result<Value, &'static str> {
+    let map = only(
+        params,
+        &[
+            "accountId",
+            "threadId",
+            "ids",
+            "messageId",
+            "sentAt",
+            "followUp",
+        ],
+    )?;
+    let account = account(&map)?.to_owned();
+    let thread = map
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .ok_or(INVALID)?
+        .to_owned();
+    let ids = ids(map.get("ids"))?;
+    let message_id = map
+        .get("messageId")
+        .and_then(Value::as_str)
+        .filter(|m| !m.trim().is_empty())
+        .ok_or(INVALID)?
+        .to_owned();
+    let sent_at = map
+        .get("sentAt")
+        .and_then(Value::as_str)
+        .filter(|d| DateTime::parse_from_rfc3339(d).is_ok())
+        .ok_or(INVALID)?
+        .to_owned();
+    let follow = match map.get("followUp") {
+        None | Some(Value::Null) => None,
+        Some(f) => Some(follow_up_change(
+            f["kind"].as_str().ok_or(INVALID)?,
+            f["due"].as_str().ok_or(INVALID)?,
+        )?),
+    };
+    let mut store = Store::open()?;
+    let mut rows = Vec::new();
+    for id in &ids {
+        let prior = store.message(&account, id)?.unwrap_or_default();
+        rows.push((
+            id.clone(),
+            json!({
+                "messageId": message_id, "followUp": map.get("followUp"),
+                "prior": {
+                    "unread": prior.unread, "categories": prior.categories,
+                    "flagStatus": if prior.flag_status.is_empty() { "notFlagged".into() } else { prior.flag_status },
+                    "flagDue": prior.flag_due,
+                },
+            }),
+        ));
+    }
+    let reply = modify(
+        &account,
+        &ids,
+        &json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+    )
+    .await;
+    let succeeded = strings(&reply["succeededIds"]);
+    let kept: Vec<(String, Value)> = rows
+        .into_iter()
+        .filter(|(id, _)| succeeded.contains(id))
+        .collect();
+    let decision_ids = store.record(&account, &thread, "reply", &kept)?;
+    let mut answer = json!({
+        "succeededIds": succeeded, "failedIds": reply["failedIds"], "decisionIds": decision_ids,
+        "sentId": null, "followUp": "none", "error": reply["error"],
+    });
+    let Some(change) = follow else {
+        return Ok(answer);
+    };
+    // The window a sent copy is looked for in: a minute before the outbox said it went.
+    let since = DateTime::parse_from_rfc3339(&sent_at)
+        .map(|d| {
+            (d.with_timezone(&Utc) - Days::minutes(1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        })
+        .map_err(|_| INVALID)?;
+    let mut sent_id = None;
+    for attempt in 0..6 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        let Ok(listing) = crate::providers::m365::call(
+            "m365.list",
+            &json!({"accountId": account, "query": "role:sent", "limit": 25}),
+        )
+        .await
+        else {
+            continue;
+        };
+        let now = Utc::now().timestamp_millis();
+        let summaries: Vec<Value> = listing["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| crate::message::content::summarize(row, now).ok())
+            .collect();
+        sent_id = sent_copy(&summaries, &message_id, &thread, &since);
+        if sent_id.is_some() {
+            break;
+        }
+    }
+    let Some(sent_id) = sent_id else {
+        answer["followUp"] = json!("notFound");
+        return Ok(answer);
+    };
+    let marked = modify(&account, std::slice::from_ref(&sent_id), &change).await;
+    answer["sentId"] = json!(sent_id);
+    answer["followUp"] = if strings(&marked["succeededIds"]).contains(&sent_id) {
+        json!("set")
+    } else {
+        json!("failed")
+    };
+    Ok(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,5 +723,49 @@ mod tests {
         store.set_undone(&ids[..1]).unwrap();
         let rows = store.decisions(&ids).unwrap();
         assert!(rows[0].undone && !rows[1].undone);
+    }
+
+    #[test]
+    fn a_reply_is_found_in_sent_by_its_message_id_or_else_by_its_conversation() {
+        let row = |id: &str, mid: &str, thread: &str, date: &str| json!({"id": id, "messageId": mid, "threadId": thread, "date": date});
+        let sent = [
+            row("s1", "<other@x>", "t9", "2026-12-06T10:05:00.000Z"),
+            row(
+                "s2",
+                "<ABC.triage@example.org>",
+                "t1",
+                "2026-12-06T10:04:00.000Z",
+            ),
+            row("s3", "<old@x>", "t1", "2026-12-01T10:00:00.000Z"),
+        ];
+        let since = "2026-12-06T10:00:00.000Z";
+        assert_eq!(
+            sent_copy(&sent, "<abc.triage@example.org>", "t1", since).as_deref(),
+            Some("s2")
+        );
+        // Rewritten Message-ID: the conversation's message sent since then.
+        assert_eq!(
+            sent_copy(&sent, "<gone@x>", "t1", since).as_deref(),
+            Some("s2")
+        );
+        assert_eq!(sent_copy(&sent[..1], "<gone@x>", "t1", since), None);
+        assert_eq!(sent_copy(&sent[2..], "<gone@x>", "t1", since), None);
+    }
+
+    #[test]
+    fn a_follow_up_is_waiting_or_owe_with_a_flag_due_on_its_date() {
+        assert_eq!(
+            follow_up_change("waiting", "2026-12-11T17:00:00Z").unwrap(),
+            json!({"categories": ["Waiting"], "followUp": {"status": "flagged", "due": "2026-12-11T17:00:00Z"}})
+        );
+        assert_eq!(
+            follow_up_change("owe", "2026-12-11T17:00:00Z").unwrap()["categories"],
+            json!(["Owe"])
+        );
+        assert_eq!(
+            follow_up_change("later", "2026-12-11T17:00:00Z"),
+            Err(INVALID)
+        );
+        assert_eq!(follow_up_change("owe", "Friday"), Err(INVALID));
     }
 }
