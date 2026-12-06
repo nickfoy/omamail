@@ -120,7 +120,7 @@ function ScreenTracking() {
     const kind = app.navOverlay()?.kind;
     if (kind === "compose" || kind === "eventComposer") return SCREENS[kind];
     const page = app.navPage().kind;
-    return page === "help" ? null : SCREENS[page];
+    return page === "help" || page === "triage" ? null : SCREENS[page];
   });
   cleanup(() => client.setEnabled(false));
   return null;

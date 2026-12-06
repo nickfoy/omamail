@@ -212,7 +212,10 @@
     "m365.invalidate",
     "m365.cancel",
     "triage.history",
-    "triage.historyStatus"
+    "triage.historyStatus",
+    "triage.queue",
+    "triage.decide",
+    "triage.undo"
   ],
   "contractCases": [
     {

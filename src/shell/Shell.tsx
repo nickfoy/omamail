@@ -18,6 +18,7 @@ import { MessageList } from "../features/list";
 import { MailboxSidebar, MailboxTabs, mailboxStore } from "../features/mailbox";
 import { Reader } from "../features/reader";
 import { SettingsPage, settings } from "../features/settings";
+import { TriagePage } from "../features/triage";
 import { keyReport, registerCommand } from "../keys/commands";
 import { keyContext, mouseBack, useKeyRouter } from "../keys/router";
 import { isApple } from "../keys/labels";
@@ -154,8 +155,14 @@ export function Shell(props: ShellProps) {
       <View class="flex-1 flex-row">
         <View class="flex-1" style={phone() ? { transform: [{ translateX: slide }] } : undefined}>
           <If when={body() === "page"}>
-            <If when={app.navPage().kind === "settings"} else={<AccountSetup />}>
+            <If when={app.navPage().kind === "settings"}>
               <SettingsPage />
+            </If>
+            <If when={app.navPage().kind === "triage"}>
+              <TriagePage />
+            </If>
+            <If when={app.navPage().kind !== "settings" && app.navPage().kind !== "triage"}>
+              <AccountSetup />
             </If>
           </If>
           <If when={body() === "compose"}>

@@ -210,6 +210,9 @@ pub const ALL: &[&str] = &[
     "m365.cancel",
     "triage.history",
     "triage.historyStatus",
+    "triage.queue",
+    "triage.decide",
+    "triage.undo",
 ];
 
 pub fn available() -> Vec<&'static str> {

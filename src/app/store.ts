@@ -11,7 +11,7 @@ import { batch, computed, signal, untracked } from "nsh";
 import * as Nav from "./navigation";
 
 /** Where the main pane is. `reader` replaces the list only in compact mode. */
-export type Page = "mail" | "calendar" | "settings" | "setup";
+export type Page = "mail" | "calendar" | "settings" | "setup" | "triage";
 /** Transient surfaces above the window; one at a time. `compose`,
  * `eventComposer` and `shortcuts` are history entries (Back closes them);
  * the others are popups the shell dismisses. */
@@ -68,7 +68,7 @@ const closeRequestSignal = signal<number>(0);
 const PAGE_OF: Record<Nav.NavKind, Page> = {
   list: "mail", reader: "mail", calendar: "calendar", calendarDetail: "calendar",
   settings: "settings", picker: "setup", setup: "setup",
-  compose: "mail", eventComposer: "calendar", help: "mail",
+  compose: "mail", eventComposer: "calendar", help: "mail", triage: "triage",
 };
 const OVERLAY_OF: Partial<Record<Nav.NavKind, Overlay>> = {
   compose: "compose", eventComposer: "eventComposer", help: "shortcuts",
@@ -130,10 +130,10 @@ export const app = {
     const kind = navPage().kind;
     return kind === "calendar" || kind === "calendarDetail";
   }),
-  /** Settings, the picker or a setup form: a page over the mail. */
+  /** Settings, Triage, the picker or a setup form: a page over the mail. */
   showPage: computed(() => {
     const kind = navPage().kind;
-    return kind === "settings" || kind === "picker" || kind === "setup";
+    return kind === "settings" || kind === "triage" || kind === "picker" || kind === "setup";
   }),
   push(kind: Nav.NavKind, fields?: Record<string, unknown>) {
     setNav(Nav.push(navSignal(), Nav.entry(kind, fields)));
@@ -224,6 +224,8 @@ export const app = {
         }
       } else if (page === "settings") {
         if (navPage().kind !== "settings") setNav(Nav.push(stack, Nav.entry("settings")));
+      } else if (page === "triage") {
+        if (navPage().kind !== "triage") setNav(Nav.push(stack, Nav.entry("triage")));
       } else if (accountsSignal().length === 0) {
         setNav(Nav.rootFor({ anyReady: false, hasSavedAccounts: false }));
       } else if (navPage().kind !== "picker" && navPage().kind !== "setup") {

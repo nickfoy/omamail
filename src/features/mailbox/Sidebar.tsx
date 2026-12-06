@@ -292,6 +292,16 @@ export function MailboxSidebar(props: MailboxSidebarProps = {}) {
         </NavList>
       </Scroll>
       <View class="border-t border-border py-1.5 gap-0.5">
+        <If when={app.accounts().some((a) => a.provider === "m365")}>
+          <NavRow
+            testID="sidebar-triage"
+            label="Triage"
+            icon="select"
+            selected={app.navPage().kind === "triage"}
+            collapsed={collapsed()}
+            onPress={() => app.openPage("triage")}
+          />
+        </If>
         <If when={calendarAvailable()}>
           <NavRow
             testID="sidebar-calendar"

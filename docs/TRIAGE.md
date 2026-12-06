@@ -680,6 +680,27 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   default), about 20 seconds per call; call it again until `done`. It reads the
   mailbox only. `triage.historyStatus {}` lists every folder's progress.
 
+### Triage screen, first slice (built)
+
+- **Triage** in the sidebar and the app menu opens a page over the mail
+  (`src/features/triage/`); Exit or Back returns. One tab per Microsoft 365
+  mailbox with what waits in it; Newest or Oldest order; one conversation at a
+  time (sender, subject, the newest message's preview).
+- Buttons: **Noise**, **Act...** (the deadline row replaces the decision row:
+  Today, Tomorrow, +2, This Week, Next Week, each with its day), **Watch**,
+  **Travel**, **Skip**. **Undo** takes back the run's steps, last first.
+- `triage.queue {accountId, order?}` reads the Inbox (up to its newest 1,000
+  messages) and answers its conversations without a holding category, plus the
+  deadline choices worked out in local time (17:00).
+- `triage.decide {accountId, threadId, ids, decision, due?}` applies `noise`,
+  `act`, `watch` or `travel` to the conversation's queued messages through
+  `m365.modify` and records each message with its before-state in `decisions`.
+  `triage.undo {accountId, decisionIds}` restores that state (Inbox, read
+  state, categories, flag). A flag set in another time zone comes back in UTC
+  at the same clock time.
+- Not yet: the full message (the preview is the first 255 characters), Reply,
+  Digest, Receipt, Delegate, Priority and the client list, piles.
+
 ### Privacy
 
 The store (decisions, rules, ledger, style model, client list) stays on this

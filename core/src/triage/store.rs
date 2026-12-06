@@ -337,6 +337,140 @@ impl Store {
     }
 }
 
+/// A decision as the store keeps it: one row per message it applied to.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Decision {
+    pub id: i64,
+    pub account: String,
+    pub thread_id: String,
+    pub message_id: String,
+    pub decision: String,
+    pub detail: serde_json::Value,
+    pub undone: bool,
+}
+
+impl Store {
+    /// The header copy of one message, as last seen.
+    pub(crate) fn message(&self, account: &str, id: &str) -> Result<Option<Message>, &'static str> {
+        self.conn
+            .query_row(
+                "SELECT id, thread_id, date, from_email, from_name, to_emails, cc_emails, subject,
+                        snippet, message_id, in_reply_to, unread, flag_status, flag_due, categories
+                 FROM messages WHERE account = ?1 AND id = ?2",
+                params![account, id],
+                |row| {
+                    let list = |at: usize| -> rusqlite::Result<Vec<String>> {
+                        let text: String = row.get(at)?;
+                        Ok(serde_json::from_str(&text).unwrap_or_default())
+                    };
+                    Ok(Message {
+                        id: row.get(0)?,
+                        thread_id: row.get(1)?,
+                        date: row.get(2)?,
+                        from_email: row.get(3)?,
+                        from_name: row.get(4)?,
+                        to: list(5)?,
+                        cc: list(6)?,
+                        subject: row.get(7)?,
+                        snippet: row.get(8)?,
+                        message_id: row.get(9)?,
+                        in_reply_to: row.get(10)?,
+                        unread: row.get(11)?,
+                        flag_status: row.get(12)?,
+                        flag_due: row.get(13)?,
+                        categories: list(14)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+
+    /// Records one decision on the messages it applied to, each with its own detail (what the
+    /// message was before, for undo), and answers the new rows' ids in the same order.
+    pub(crate) fn record(
+        &mut self,
+        account: &str,
+        thread_id: &str,
+        decision: &str,
+        rows: &[(String, serde_json::Value)],
+    ) -> Result<Vec<i64>, &'static str> {
+        let tx = self.conn.transaction().map_err(failed)?;
+        let at = now();
+        let mut ids = Vec::with_capacity(rows.len());
+        {
+            let mut put = tx
+                .prepare_cached(
+                    "INSERT INTO decisions (account, thread_id, message_id, decision, detail, source, decided_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'you', ?6)",
+                )
+                .map_err(failed)?;
+            for (message, detail) in rows {
+                put.execute(params![
+                    account,
+                    thread_id,
+                    message,
+                    decision,
+                    detail.to_string(),
+                    at
+                ])
+                .map_err(failed)?;
+                ids.push(tx.last_insert_rowid());
+            }
+        }
+        tx.commit().map_err(failed)?;
+        Ok(ids)
+    }
+
+    /// The decisions with these ids that exist, in id order.
+    pub(crate) fn decisions(&self, ids: &[i64]) -> Result<Vec<Decision>, &'static str> {
+        let mut query = self
+            .conn
+            .prepare_cached(
+                "SELECT id, account, thread_id, message_id, decision, detail, undone_at IS NOT NULL
+                 FROM decisions WHERE id = ?1",
+            )
+            .map_err(failed)?;
+        let mut found = Vec::new();
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        for id in sorted {
+            let row = query
+                .query_row(params![id], |row| {
+                    let detail: String = row.get(5)?;
+                    Ok(Decision {
+                        id: row.get(0)?,
+                        account: row.get(1)?,
+                        thread_id: row.get(2)?,
+                        message_id: row.get(3)?,
+                        decision: row.get(4)?,
+                        detail: serde_json::from_str(&detail).unwrap_or_default(),
+                        undone: row.get(6)?,
+                    })
+                })
+                .optional()
+                .map_err(failed)?;
+            found.extend(row);
+        }
+        Ok(found)
+    }
+
+    /// Marks decisions undone: they stay as a record, and learning reads them as taken back.
+    pub(crate) fn set_undone(&self, ids: &[i64]) -> Result<(), &'static str> {
+        let at = now();
+        for id in ids {
+            self.conn
+                .execute(
+                    "UPDATE decisions SET undone_at = ?2 WHERE id = ?1 AND undone_at IS NULL",
+                    params![id, at],
+                )
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
 /// A store file of its own for one test.
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {

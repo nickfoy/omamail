@@ -2,6 +2,7 @@
 //! Kept in its own directory so the fork stays easy to rebase on upstream.
 
 mod history;
+mod queue;
 pub(crate) mod store;
 
 use serde_json::Value;
@@ -11,6 +12,9 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
     match method {
         "triage.history" => Box::pin(history::history(params)).await,
         "triage.historyStatus" => history::status(params),
+        "triage.queue" => Box::pin(queue::queue(params)).await,
+        "triage.decide" => Box::pin(queue::decide(params)).await,
+        "triage.undo" => Box::pin(queue::undo(params)).await,
         _ => Err("method_not_found"),
     }
 }
