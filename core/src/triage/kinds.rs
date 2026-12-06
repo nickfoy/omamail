@@ -104,18 +104,16 @@ pub(super) fn exception(subject: &str, snippet: &str) -> Option<&'static str> {
     ) {
         return Some("Delivery problem");
     }
-    if text.contains("refund")
-        && any(
-            &text,
-            &[
-                "denied", "rejected", "declined", "failed", "problem", "issue", "unable",
-            ],
-        )
-    {
+    if text.contains("refund") && REFUND_TROUBLE.is_match(&text) {
         return Some("Refund problem");
     }
     None
 }
+
+/// Whole words only: "refund issued" is good news.
+static REFUND_TROUBLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(denied|rejected|declined|failed|problem|issue|unable)\b").unwrap()
+});
 
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -634,6 +632,11 @@ mod tests {
         assert_eq!(exception("Canceled: Weekly sync", ""), None);
         assert_eq!(exception("Your order has shipped", ""), None);
         assert_eq!(exception("Your refund is on its way", ""), None);
+        assert_eq!(exception("Advance refund issued for your item", ""), None);
+        assert_eq!(
+            exception("We were unable to process your refund", ""),
+            Some("Refund problem")
+        );
     }
 
     #[test]
