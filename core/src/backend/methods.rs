@@ -208,6 +208,8 @@ pub const ALL: &[&str] = &[
     "m365.sendAs",
     "m365.invalidate",
     "m365.cancel",
+    "triage.history",
+    "triage.historyStatus",
 ];
 
 pub fn available() -> Vec<&'static str> {

@@ -667,6 +667,19 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
 - **Fork hygiene**: the generic provider additions go upstream as pull requests
   to huacnlee/omamail; triage stays in the fork, in new directories.
 
+### Store and history import (built)
+
+- The store is `~/.local/state/omamail/triage.sqlite3` (the platform state
+  directory), mode 600, schema versioned by `PRAGMA user_version`
+  (`core/src/triage/store.rs`). Tables: `messages` (header copy of past mail:
+  thread, folder, date, from, to, cc, subject, snippet, read state, flag,
+  categories), `history` (import progress per mailbox and folder), `decisions`,
+  `sender_rules`, `clients`, `team`, `commitments`.
+- `triage.history {accountId, months?, restart?}` imports Inbox, Sent Items,
+  Archive and Deleted Items newest first back to the cut-off (12 months by
+  default), about 20 seconds per call; call it again until `done`. It reads the
+  mailbox only. `triage.historyStatus {}` lists every folder's progress.
+
 ### Privacy
 
 The store (decisions, rules, ledger, style model, client list) stays on this
