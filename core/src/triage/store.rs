@@ -337,19 +337,21 @@ impl Store {
     }
 }
 
+/// A store file of its own for one test.
+#[cfg(test)]
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "omamail-triage-{name}-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("triage.sqlite3")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "omamail-triage-{name}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("triage.sqlite3")
-    }
 
     fn message(id: &str, subject: &str) -> Message {
         Message {

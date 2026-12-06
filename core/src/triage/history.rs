@@ -106,6 +106,26 @@ fn months(value: Option<&Value>) -> Result<u32, &'static str> {
     }
 }
 
+/// One cut-off for every folder of a mailbox: the one its import started with, unless restarting.
+fn cut_off(
+    store: &Store,
+    account: &str,
+    months: u32,
+    restart: bool,
+) -> Result<String, &'static str> {
+    if !restart {
+        for folder in FOLDERS {
+            if let Some(progress) = store.progress(account, folder)? {
+                return Ok(progress.since);
+            }
+        }
+    }
+    Ok(Utc::now()
+        .checked_sub_months(Months::new(months))
+        .ok_or(INVALID)?
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
 pub(super) async fn history(params: &Value) -> Result<Value, &'static str> {
     let map = params.as_object().ok_or(INVALID)?;
     if map
@@ -124,11 +144,8 @@ pub(super) async fn history(params: &Value) -> Result<Value, &'static str> {
         None => false,
         Some(v) => v.as_bool().ok_or(INVALID)?,
     };
-    let since = Utc::now()
-        .checked_sub_months(Months::new(months))
-        .ok_or(INVALID)?
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut store = Store::open()?;
+    let since = cut_off(&store, account, months, restart)?;
     let started = Instant::now();
     for folder in FOLDERS {
         let mut progress = match store.progress(account, folder)? {
@@ -259,6 +276,25 @@ mod tests {
         assert_eq!(ids, ["new", "undated"]);
         assert!(past);
         assert!(!within(&page[..1], &since).1);
+    }
+
+    #[test]
+    fn every_folder_of_a_mailbox_shares_the_cut_off_its_import_started_with() {
+        let store = Store::open_at(&crate::triage::store::scratch("cutoff")).unwrap();
+        let account = "m365:me@example.org";
+        let fresh = cut_off(&store, account, 12, false).unwrap();
+        assert!(fresh.as_str() < "9999" && fresh.ends_with('Z'));
+        let started = Progress {
+            since: "2025-12-06T14:06:49Z".into(),
+            ..Progress::default()
+        };
+        store.set_progress(account, "sent", &started).unwrap();
+        assert_eq!(cut_off(&store, account, 3, false).unwrap(), started.since);
+        assert_ne!(cut_off(&store, account, 3, true).unwrap(), started.since);
+        assert_ne!(
+            cut_off(&store, "m365:other@example.org", 12, false).unwrap(),
+            started.since
+        );
     }
 
     #[test]
