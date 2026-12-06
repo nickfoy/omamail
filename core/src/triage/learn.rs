@@ -222,18 +222,27 @@ pub(super) struct Calibration {
 
 impl Calibration {
     pub(super) fn measure(rows: &[(Vec<String>, usize, f64, String)]) -> Calibration {
+        Calibration::measure_each(rows).0
+    }
+
+    /// The calibration, and each row's suggestion by the model that did not learn from it.
+    pub(super) fn measure_each(
+        rows: &[(Vec<String>, usize, f64, String)],
+    ) -> (Calibration, Vec<Option<(usize, f64)>>) {
         let mut calibration = Calibration::default();
+        let mut each = vec![None; rows.len()];
         for k in 0..FOLDS {
             let model = Model::train(
                 rows.iter()
                     .filter(|r| fold(&r.3) != k)
                     .map(|r| (r.0.as_slice(), r.1, r.2)),
             );
-            for row in rows.iter().filter(|r| fold(&r.3) == k) {
+            for (at, row) in rows.iter().enumerate().filter(|(_, r)| fold(&r.3) == k) {
                 let Some(p) = model.predict(&row.0) else {
                     continue;
                 };
                 let (top, score) = best(&p);
+                each[at] = Some((top, score));
                 let slot = &mut calibration
                     .bands
                     .entry(top)
@@ -244,7 +253,7 @@ impl Calibration {
                 }
             }
         }
-        calibration
+        (calibration, each)
     }
 
     /// The measured rate for a suggestion at this score: its band's, else its decision's, else
@@ -260,10 +269,37 @@ impl Calibration {
     }
 }
 
+/// Days of mail a threshold is replayed over.
+pub(super) const REPLAY_DAYS: i64 = 30;
+
+/// What one decision's suggestions would have done over the last `REPLAY_DAYS`, measured on mail
+/// the model had not learned from: `total` messages you (or history) decided this way, and by
+/// confidence in whole percent, `(suggested, wrong)`: how many it suggested at that confidence and
+/// how many of those you decided otherwise.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Replay {
+    pub total: u32,
+    pub samples: f64,
+    pub by_confidence: Vec<(u32, u32, u32)>,
+}
+
+impl Replay {
+    /// `(would have filed, of which you'd have changed)` at threshold `at`.
+    pub(super) fn at(&self, at: f64) -> (u32, u32) {
+        let from = (at * 100.0).round() as u32;
+        self.by_confidence
+            .iter()
+            .filter(|(c, _, _)| *c >= from)
+            .fold((0, 0), |a, (_, n, w)| (a.0 + n, a.1 + w))
+    }
+}
+
 /// What was learned from the store at one moment.
 pub(super) struct Learned {
     model: Model,
     calibration: Calibration,
+    /// Per decision, in `LABELS` order.
+    pub(super) replay: Vec<Replay>,
     /// Messages taught, by sender and by domain, per decision.
     senders: HashMap<String, [u32; N]>,
     domains: HashMap<String, [u32; N]>,
@@ -294,6 +330,7 @@ fn phrase(label: &str, k: u32, n: u32, whom: &str) -> String {
 impl Learned {
     pub(super) fn from_examples(examples: &[Example], clients: &[(String, String)]) -> Learned {
         let mut rows = Vec::new();
+        let mut dates: Vec<String> = Vec::new();
         let mut senders: HashMap<String, [u32; N]> = HashMap::new();
         let mut domains: HashMap<String, [u32; N]> = HashMap::new();
         // Your own mail, from any of your mailboxes, says nothing about other people's.
@@ -315,12 +352,44 @@ impl Learned {
             senders.entry(e.from.clone()).or_insert([0; N])[label] += 1;
             domains.entry(domain(&e.from).to_owned()).or_insert([0; N])[label] += 1;
             rows.push((features, label, weight, e.thread_id.clone()));
+            dates.push(e.date.clone());
         }
         let model = Model::train(rows.iter().map(|r| (r.0.as_slice(), r.1, r.2)));
-        let calibration = Calibration::measure(&rows);
+        let (calibration, each) = Calibration::measure_each(&rows);
+        let since = (chrono::Utc::now() - chrono::Duration::days(REPLAY_DAYS))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut replay = vec![Replay::default(); N];
+        let mut buckets: Vec<HashMap<u32, (u32, u32)>> = vec![HashMap::new(); N];
+        for (at, row) in rows.iter().enumerate() {
+            replay[row.1].samples += row.2;
+            if dates[at] < since {
+                continue;
+            }
+            replay[row.1].total += 1;
+            let Some((top, score)) = each[at] else {
+                continue;
+            };
+            let Some(confidence) = calibration.confidence(top, score) else {
+                continue;
+            };
+            let slot = buckets[top]
+                .entry((confidence * 100.0).floor() as u32)
+                .or_default();
+            slot.0 += 1;
+            if top != row.1 {
+                slot.1 += 1;
+            }
+        }
+        for (label, found) in buckets.into_iter().enumerate() {
+            let mut list: Vec<(u32, u32, u32)> =
+                found.into_iter().map(|(c, (n, w))| (c, n, w)).collect();
+            list.sort_unstable();
+            replay[label].by_confidence = list;
+        }
         Learned {
             model,
             calibration,
+            replay,
             senders,
             domains,
         }
@@ -557,6 +626,35 @@ mod tests {
                 .suggest("m365:me@example.org", "a@b.c", &[], &[], "x", false)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_threshold_is_replayed_over_the_last_thirty_days_of_unseen_mail() {
+        let recent = (chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+        let mut examples = Vec::new();
+        for i in 0..60 {
+            let mut news = received(&format!("n{i}"), "news@shop.example", "Weekly deals inside");
+            news.unread = true;
+            news.date = recent.clone();
+            examples.push(news);
+            let mut client = received(&format!("c{i}"), "ann@client.example", "Contract question");
+            client.replied = true;
+            // Old mail teaches, but is not replayed.
+            client.date = "2020-01-01T00:00:00Z".into();
+            examples.push(client);
+        }
+        // One you answered although its sender is usually Noise.
+        examples[0].unread = false;
+        examples[0].replied = true;
+        let learned = Learned::from_examples(&examples, &[]);
+        let noise = &learned.replay[1];
+        assert_eq!(noise.total, 59);
+        let (filed, wrong) = noise.at(0.5);
+        assert_eq!((filed, wrong), (60, 1));
+        assert_eq!(noise.at(1.01), (0, 0));
+        let reply = &learned.replay[0];
+        assert_eq!(reply.total, 1);
+        assert!(reply.samples >= 60.0);
     }
 
     #[test]

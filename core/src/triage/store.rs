@@ -113,6 +113,89 @@ INSERT INTO sender_rules_v2 (pattern, rule, created_at) SELECT pattern, rule, cr
 DROP TABLE sender_rules;
 ALTER TABLE sender_rules_v2 RENAME TO sender_rules;
 "#,
+    r#"
+-- Version 3: pre-triage (thresholds per decision, what the runner has told you), the Daily
+-- Digest, orders and receipts, and trips.
+CREATE TABLE automation (
+    decision    TEXT PRIMARY KEY,
+    automatic   INTEGER NOT NULL DEFAULT 0,
+    auto_at     REAL NOT NULL,
+    pile_at     REAL NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE notices (
+    account     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('exception', 'watch', 'delivery', 'digest')),
+    detail      TEXT NOT NULL DEFAULT '',
+    noticed_at  TEXT NOT NULL,
+    PRIMARY KEY (account, message_id, kind)
+);
+
+CREATE TABLE digests (
+    id          INTEGER PRIMARY KEY,
+    built_at    TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    opened_at   TEXT
+);
+
+CREATE TABLE digest_items (
+    account     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    thread_id   TEXT NOT NULL,
+    from_email  TEXT NOT NULL DEFAULT '',
+    from_name   TEXT NOT NULL DEFAULT '',
+    subject     TEXT NOT NULL DEFAULT '',
+    date        TEXT,
+    text        TEXT NOT NULL DEFAULT '',
+    links       TEXT NOT NULL DEFAULT '[]',
+    captured_at TEXT NOT NULL,
+    digest_id   INTEGER REFERENCES digests (id),
+    PRIMARY KEY (account, message_id)
+);
+CREATE INDEX digest_items_pending ON digest_items (digest_id, captured_at);
+
+CREATE TABLE digest_votes (
+    digest_id   INTEGER NOT NULL REFERENCES digests (id),
+    item        INTEGER NOT NULL,
+    vote        TEXT NOT NULL CHECK (vote IN ('up', 'down', 'more', 'save')),
+    topic       TEXT NOT NULL DEFAULT '',
+    sources     TEXT NOT NULL DEFAULT '[]',
+    voted_at    TEXT NOT NULL,
+    PRIMARY KEY (digest_id, item, vote)
+);
+
+CREATE TABLE orders (
+    account     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    thread_id   TEXT NOT NULL,
+    merchant    TEXT NOT NULL DEFAULT '',
+    order_no    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'receipt' CHECK (status IN ('ordered', 'shipped', 'out_for_delivery', 'delivered', 'problem', 'cancelled', 'refunded', 'receipt')),
+    item        TEXT NOT NULL DEFAULT '',
+    carrier     TEXT NOT NULL DEFAULT '',
+    tracking    TEXT NOT NULL DEFAULT '',
+    amount      TEXT NOT NULL DEFAULT '',
+    expected    TEXT,
+    date        TEXT,
+    subject     TEXT NOT NULL DEFAULT '',
+    business    INTEGER,
+    captured_at TEXT NOT NULL,
+    PRIMARY KEY (account, message_id)
+);
+CREATE INDEX orders_by_order ON orders (merchant, order_no);
+
+CREATE TABLE trips (
+    account     TEXT NOT NULL,
+    thread_id   TEXT NOT NULL,
+    ends_on     TEXT NOT NULL,
+    dated       INTEGER NOT NULL,
+    subject     TEXT NOT NULL DEFAULT '',
+    archived_at TEXT,
+    PRIMARY KEY (account, thread_id)
+);
+"#,
 ];
 
 /// One message's header copy, as the history import writes it.
@@ -180,11 +263,11 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(failed)?;
         let mut store = Store { conn };
-        store.migrate()?;
+        store.migrate(path)?;
         Ok(store)
     }
 
-    fn migrate(&mut self) -> Result<(), &'static str> {
+    fn migrate(&mut self, path: &Path) -> Result<(), &'static str> {
         let version: i64 = self
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -192,6 +275,23 @@ impl Store {
         let version = usize::try_from(version).map_err(failed)?;
         if version > SCHEMA.len() {
             return Err("triage_store_newer");
+        }
+        // A store that holds something is copied, as it was, before it is upgraded.
+        if version > 0 && version < SCHEMA.len() {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(format!(".v{version}-backup"));
+            let backup = std::path::PathBuf::from(backup);
+            if !backup.exists() {
+                self.conn
+                    .execute("VACUUM INTO ?1", params![backup.to_string_lossy()])
+                    .map_err(failed)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600))
+                        .map_err(failed)?;
+                }
+            }
         }
         for (step, sql) in SCHEMA.iter().enumerate().skip(version) {
             let tx = self.conn.transaction().map_err(failed)?;
@@ -756,6 +856,514 @@ impl Store {
     }
 }
 
+/// One decision's pre-triage setting: piles from `pile_at`, filed without you from `auto_at` when
+/// `automatic`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Setting {
+    pub decision: String,
+    pub automatic: bool,
+    pub auto_at: f64,
+    pub pile_at: f64,
+}
+
+/// A decision the runner or a sender rule took, for the Auto-triaged list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Taken {
+    pub id: i64,
+    pub account: String,
+    pub thread_id: String,
+    pub message_id: String,
+    pub decision: String,
+    pub source: String,
+    pub confidence: Option<f64>,
+    pub decided_at: String,
+    pub undone: bool,
+    pub subject: String,
+    pub from_email: String,
+    pub from_name: String,
+}
+
+/// A newsletter kept for the Daily Digest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DigestItem {
+    pub account: String,
+    pub message_id: String,
+    pub thread_id: String,
+    pub from_email: String,
+    pub from_name: String,
+    pub subject: String,
+    pub date: Option<String>,
+    pub text: String,
+    pub links: Vec<String>,
+}
+
+/// One message of an order: what it said about the order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Order {
+    pub account: String,
+    pub message_id: String,
+    pub thread_id: String,
+    pub merchant: String,
+    pub order_no: String,
+    pub status: String,
+    pub item: String,
+    pub carrier: String,
+    pub tracking: String,
+    pub amount: String,
+    pub expected: Option<String>,
+    pub date: Option<String>,
+    pub subject: String,
+    pub business: Option<bool>,
+}
+
+impl Store {
+    /// The settings changed from their defaults.
+    pub(crate) fn settings(&self) -> Result<Vec<Setting>, &'static str> {
+        self.conn
+            .prepare_cached("SELECT decision, automatic, auto_at, pile_at FROM automation")
+            .map_err(failed)?
+            .query_map([], |row| {
+                Ok(Setting {
+                    decision: row.get(0)?,
+                    automatic: row.get(1)?,
+                    auto_at: row.get(2)?,
+                    pile_at: row.get(3)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn set_setting(&self, setting: &Setting) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "INSERT INTO automation (decision, automatic, auto_at, pile_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (decision) DO UPDATE SET automatic = excluded.automatic,
+                     auto_at = excluded.auto_at, pile_at = excluded.pile_at,
+                     updated_at = excluded.updated_at",
+                params![
+                    setting.decision,
+                    setting.automatic,
+                    setting.auto_at,
+                    setting.pile_at,
+                    now()
+                ],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// What the runner and sender rules decided since `since`, newest first, with each message's
+    /// subject and sender.
+    pub(crate) fn taken(&self, since: &str) -> Result<Vec<Taken>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT d.id, d.account, d.thread_id, d.message_id, d.decision, d.source, d.confidence,
+                        d.decided_at, d.undone_at IS NOT NULL, coalesce(m.subject, ''),
+                        coalesce(m.from_email, ''), coalesce(m.from_name, '')
+                 FROM decisions d
+                 LEFT JOIN messages m ON m.account = d.account AND m.id = d.message_id
+                 WHERE d.source IN ('auto', 'rule') AND d.decided_at >= ?1
+                 ORDER BY d.id DESC LIMIT 1000",
+            )
+            .map_err(failed)?
+            .query_map(params![since], |row| {
+                Ok(Taken {
+                    id: row.get(0)?,
+                    account: row.get(1)?,
+                    thread_id: row.get(2)?,
+                    message_id: row.get(3)?,
+                    decision: row.get(4)?,
+                    source: row.get(5)?,
+                    confidence: row.get(6)?,
+                    decided_at: row.get(7)?,
+                    undone: row.get(8)?,
+                    subject: row.get(9)?,
+                    from_email: row.get(10)?,
+                    from_name: row.get(11)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Per decision, the conversations the runner filed since `since`, and how many of them you
+    /// took back.
+    pub(crate) fn corrections(
+        &self,
+        since: &str,
+    ) -> Result<std::collections::HashMap<String, (i64, i64)>, &'static str> {
+        let rows: Vec<(String, i64, i64)> = self
+            .conn
+            .prepare_cached(
+                "SELECT decision, count(DISTINCT account || ' ' || thread_id),
+                        count(DISTINCT CASE WHEN undone_at IS NOT NULL THEN account || ' ' || thread_id END)
+                 FROM decisions WHERE source = 'auto' AND decided_at >= ?1 GROUP BY decision",
+            )
+            .map_err(failed)?
+            .query_map(params![since], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)?;
+        Ok(rows.into_iter().map(|(d, a, u)| (d, (a, u))).collect())
+    }
+
+    /// Notes that you were told about a message, once per kind: answers whether this is the first
+    /// time.
+    pub(crate) fn notice(
+        &self,
+        account: &str,
+        message_id: &str,
+        kind: &str,
+        detail: &str,
+    ) -> Result<bool, &'static str> {
+        self.conn
+            .execute(
+                "INSERT INTO notices (account, message_id, kind, detail, noticed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+                params![account, message_id, kind, detail, now()],
+            )
+            .map(|n| n == 1)
+            .map_err(failed)
+    }
+
+    /// Keeps a newsletter for the next Digest; a message kept already is kept as it was.
+    pub(crate) fn put_digest_item(&self, item: &DigestItem) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "INSERT INTO digest_items (account, message_id, thread_id, from_email, from_name,
+                     subject, date, text, links, captured_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT DO NOTHING",
+                params![
+                    item.account,
+                    item.message_id,
+                    item.thread_id,
+                    item.from_email,
+                    item.from_name,
+                    item.subject,
+                    item.date,
+                    item.text,
+                    serde_json::to_string(&item.links).map_err(failed)?,
+                    now()
+                ],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// The newsletters no Digest has taken yet, oldest first.
+    pub(crate) fn pending_digest(&self) -> Result<Vec<DigestItem>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT account, message_id, thread_id, from_email, from_name, subject, date, text, links
+                 FROM digest_items WHERE digest_id IS NULL ORDER BY coalesce(date, captured_at) LIMIT 200",
+            )
+            .map_err(failed)?
+            .query_map([], |row| {
+                let links: String = row.get(8)?;
+                Ok(DigestItem {
+                    account: row.get(0)?,
+                    message_id: row.get(1)?,
+                    thread_id: row.get(2)?,
+                    from_email: row.get(3)?,
+                    from_name: row.get(4)?,
+                    subject: row.get(5)?,
+                    date: row.get(6)?,
+                    text: row.get(7)?,
+                    links: serde_json::from_str(&links).unwrap_or_default(),
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Keeps a built Digest and marks the newsletters it took; answers its id.
+    pub(crate) fn save_digest(
+        &mut self,
+        body: &serde_json::Value,
+        items: &[(String, String)],
+    ) -> Result<i64, &'static str> {
+        let tx = self.conn.transaction().map_err(failed)?;
+        tx.execute(
+            "INSERT INTO digests (built_at, body) VALUES (?1, ?2)",
+            params![now(), body.to_string()],
+        )
+        .map_err(failed)?;
+        let id = tx.last_insert_rowid();
+        {
+            let mut take = tx
+                .prepare_cached(
+                    "UPDATE digest_items SET digest_id = ?3 WHERE account = ?1 AND message_id = ?2",
+                )
+                .map_err(failed)?;
+            for (account, message) in items {
+                take.execute(params![account, message, id])
+                    .map_err(failed)?;
+            }
+        }
+        tx.commit().map_err(failed)?;
+        Ok(id)
+    }
+
+    /// The latest Digests, newest first: `(id, built_at, body, opened)`.
+    pub(crate) fn digests(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(i64, String, serde_json::Value, bool)>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT id, built_at, body, opened_at IS NOT NULL FROM digests ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(failed)?
+            .query_map(params![limit], |row| {
+                let body: String = row.get(2)?;
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    serde_json::from_str(&body).unwrap_or_default(),
+                    row.get(3)?,
+                ))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn digest_opened(&self, id: i64) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "UPDATE digests SET opened_at = ?2 WHERE id = ?1 AND opened_at IS NULL",
+                params![id, now()],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// Sets or clears one vote on a Digest item.
+    pub(crate) fn vote(
+        &self,
+        digest: i64,
+        item: i64,
+        vote: &str,
+        topic: &str,
+        sources: &[String],
+        on: bool,
+    ) -> Result<(), &'static str> {
+        if on {
+            self.conn.execute(
+                "INSERT INTO digest_votes (digest_id, item, vote, topic, sources, voted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+                params![
+                    digest,
+                    item,
+                    vote,
+                    topic,
+                    serde_json::to_string(sources).map_err(failed)?,
+                    now()
+                ],
+            )
+        } else {
+            self.conn.execute(
+                "DELETE FROM digest_votes WHERE digest_id = ?1 AND item = ?2 AND vote = ?3",
+                params![digest, item, vote],
+            )
+        }
+        .map(|_| ())
+        .map_err(failed)
+    }
+
+    /// Every vote: `(digest, item, vote, topic, sources)`.
+    pub(crate) fn votes(
+        &self,
+    ) -> Result<Vec<(i64, i64, String, String, Vec<String>)>, &'static str> {
+        self.conn
+            .prepare_cached("SELECT digest_id, item, vote, topic, sources FROM digest_votes")
+            .map_err(failed)?
+            .query_map([], |row| {
+                let sources: String = row.get(4)?;
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    serde_json::from_str(&sources).unwrap_or_default(),
+                ))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Keeps what one message said about an order, replacing what was read from it before (a
+    /// Business mark stays).
+    pub(crate) fn put_order(&self, order: &Order) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "INSERT INTO orders (account, message_id, thread_id, merchant, order_no, status, item,
+                     carrier, tracking, amount, expected, date, subject, business, captured_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT (account, message_id) DO UPDATE SET merchant = excluded.merchant,
+                     order_no = excluded.order_no, status = excluded.status, item = excluded.item,
+                     carrier = excluded.carrier, tracking = excluded.tracking,
+                     amount = excluded.amount, expected = excluded.expected",
+                params![
+                    order.account,
+                    order.message_id,
+                    order.thread_id,
+                    order.merchant,
+                    order.order_no,
+                    order.status,
+                    order.item,
+                    order.carrier,
+                    order.tracking,
+                    order.amount,
+                    order.expected,
+                    order.date,
+                    order.subject,
+                    order.business,
+                    now()
+                ],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// Order messages since `since`, oldest first.
+    pub(crate) fn orders(&self, since: &str) -> Result<Vec<Order>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT account, message_id, thread_id, merchant, order_no, status, item, carrier,
+                        tracking, amount, expected, date, subject, business
+                 FROM orders WHERE coalesce(date, captured_at) >= ?1
+                 ORDER BY coalesce(date, captured_at) LIMIT 2000",
+            )
+            .map_err(failed)?
+            .query_map(params![since], |row| {
+                Ok(Order {
+                    account: row.get(0)?,
+                    message_id: row.get(1)?,
+                    thread_id: row.get(2)?,
+                    merchant: row.get(3)?,
+                    order_no: row.get(4)?,
+                    status: row.get(5)?,
+                    item: row.get(6)?,
+                    carrier: row.get(7)?,
+                    tracking: row.get(8)?,
+                    amount: row.get(9)?,
+                    expected: row.get(10)?,
+                    date: row.get(11)?,
+                    subject: row.get(12)?,
+                    business: row.get(13)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Marks messages' receipts as business or not, or clears the mark.
+    pub(crate) fn set_business(
+        &self,
+        account: &str,
+        ids: &[String],
+        business: Option<bool>,
+    ) -> Result<(), &'static str> {
+        for id in ids {
+            self.conn
+                .execute(
+                    "UPDATE orders SET business = ?3 WHERE account = ?1 AND message_id = ?2",
+                    params![account, id, business],
+                )
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps a trip's end, a later end from a later message winning; `dated` says it came from
+    /// the travel dates rather than the default after arrival.
+    pub(crate) fn put_trip(
+        &self,
+        account: &str,
+        thread_id: &str,
+        ends_on: &str,
+        dated: bool,
+        subject: &str,
+    ) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "INSERT INTO trips (account, thread_id, ends_on, dated, subject) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (account, thread_id) DO UPDATE SET
+                     ends_on = CASE WHEN excluded.dated > trips.dated OR
+                                    (excluded.dated = trips.dated AND excluded.ends_on > trips.ends_on)
+                               THEN excluded.ends_on ELSE trips.ends_on END,
+                     dated = max(trips.dated, excluded.dated),
+                     archived_at = NULL",
+                params![account, thread_id, ends_on, dated, subject],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// Trips that ended before `today` and are not archived yet: `(account, thread, subject)`.
+    pub(crate) fn trips_over(
+        &self,
+        today: &str,
+    ) -> Result<Vec<(String, String, String)>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT account, thread_id, subject FROM trips
+                 WHERE archived_at IS NULL AND ends_on < ?1 ORDER BY ends_on",
+            )
+            .map_err(failed)?
+            .query_map(params![today], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Every trip not yet archived: `(account, thread, ends_on, dated, subject)`.
+    pub(crate) fn trips(
+        &self,
+    ) -> Result<Vec<(String, String, String, bool, String)>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT account, thread_id, ends_on, dated, subject FROM trips
+                 WHERE archived_at IS NULL ORDER BY ends_on",
+            )
+            .map_err(failed)?
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn trip_archived(&self, account: &str, thread_id: &str) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "UPDATE trips SET archived_at = ?3 WHERE account = ?1 AND thread_id = ?2",
+                params![account, thread_id, now()],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+}
+
 /// A store file of its own for one test.
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
@@ -853,6 +1461,100 @@ mod tests {
         );
         assert!(store.set_client("acme.example", false).unwrap());
         assert!(store.clients().unwrap().is_empty());
+        // The store as it was is kept beside it, once.
+        let backup = path.with_file_name("triage.sqlite3.v1-backup");
+        let old = Connection::open(&backup).unwrap();
+        let version: i64 = old
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+    }
+
+    #[test]
+    fn notices_digest_orders_and_trips_are_kept_once_and_read_back() {
+        let mut store = Store::open_at(&scratch("v3")).unwrap();
+        assert!(
+            store
+                .notice("a", "m1", "exception", "Flight cancelled")
+                .unwrap()
+        );
+        assert!(!store.notice("a", "m1", "exception", "again").unwrap());
+        assert!(store.notice("a", "m1", "watch", "").unwrap());
+
+        let item = DigestItem {
+            account: "a".into(),
+            message_id: "n1".into(),
+            thread_id: "t".into(),
+            subject: "Weekly".into(),
+            text: "News".into(),
+            links: vec!["https://example.org/x".into()],
+            ..DigestItem::default()
+        };
+        store.put_digest_item(&item).unwrap();
+        store.put_digest_item(&item).unwrap();
+        assert_eq!(store.pending_digest().unwrap(), [item.clone()]);
+        let id = store
+            .save_digest(
+                &serde_json::json!({"topics": []}),
+                &[("a".into(), "n1".into())],
+            )
+            .unwrap();
+        assert!(store.pending_digest().unwrap().is_empty());
+        assert_eq!(store.digests(5).unwrap()[0].0, id);
+        store
+            .vote(id, 0, "up", "AI", &["Weekly".into()], true)
+            .unwrap();
+        assert_eq!(store.votes().unwrap().len(), 1);
+        store.vote(id, 0, "up", "AI", &[], false).unwrap();
+        assert!(store.votes().unwrap().is_empty());
+
+        let mut order = Order {
+            account: "a".into(),
+            message_id: "o1".into(),
+            thread_id: "t".into(),
+            merchant: "Shop".into(),
+            status: "ordered".into(),
+            date: Some("2026-12-01T10:00:00Z".into()),
+            ..Order::default()
+        };
+        store.put_order(&order).unwrap();
+        store.set_business("a", &["o1".into()], Some(true)).unwrap();
+        order.status = "shipped".into();
+        store.put_order(&order).unwrap();
+        let found = store.orders("2026-11-01").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].status, "shipped");
+        assert_eq!(found[0].business, Some(true));
+
+        // A dated end wins over the default, and a later dated end over an earlier one.
+        store
+            .put_trip("a", "trip", "2026-12-20", false, "Hotel")
+            .unwrap();
+        store
+            .put_trip("a", "trip", "2026-12-10", true, "Hotel")
+            .unwrap();
+        store
+            .put_trip("a", "trip", "2026-12-08", true, "Hotel")
+            .unwrap();
+        store
+            .put_trip("a", "trip", "2026-12-30", false, "Hotel")
+            .unwrap();
+        assert!(store.trips_over("2026-12-10").unwrap().is_empty());
+        assert_eq!(
+            store.trips_over("2026-12-11").unwrap(),
+            [("a".into(), "trip".into(), "Hotel".into())]
+        );
+        store.trip_archived("a", "trip").unwrap();
+        assert!(store.trips_over("2026-12-31").unwrap().is_empty());
+
+        let setting = Setting {
+            decision: "noise".into(),
+            automatic: true,
+            auto_at: 0.95,
+            pile_at: 0.7,
+        };
+        store.set_setting(&setting).unwrap();
+        assert_eq!(store.settings().unwrap(), [setting]);
     }
 
     #[test]

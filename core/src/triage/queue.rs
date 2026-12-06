@@ -182,6 +182,13 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
         Some("oldest") => (true, false),
         _ => return Err(INVALID),
     };
+    let (summaries, complete) = inbox(account).await?;
+    build(account, &summaries, complete, oldest_first, priority)
+}
+
+/// Every message in a mailbox's Inbox, newest first, as far as one listing goes; their header
+/// copies go to the store.
+pub(super) async fn inbox(account: &str) -> Result<(Vec<Value>, bool), &'static str> {
     let started = Instant::now();
     let mut summaries: Vec<Value> = Vec::new();
     let mut token = String::new();
@@ -214,8 +221,37 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
     }
     let copies: Vec<_> = summaries.iter().filter_map(message).collect();
     Store::open()?.put_messages(account, "inbox", &copies)?;
+    Ok((summaries, complete))
+}
 
+/// Conversations of the Inbox whose messages hold one of `categories` on purpose.
+fn holding(summaries: &[Value], category: &str) -> std::collections::HashSet<String> {
+    summaries
+        .iter()
+        .filter(|s| {
+            s["categories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c.as_str().is_some_and(|c| c.eq_ignore_ascii_case(category)))
+        })
+        .filter_map(|s| s["threadId"].as_str().or(s["id"].as_str()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The queue answer for an Inbox listing.
+pub(super) fn build(
+    account: &str,
+    summaries: &[Value],
+    complete: bool,
+    oldest_first: bool,
+    priority: bool,
+) -> Result<Value, &'static str> {
     let store = Store::open()?;
+    let bands = super::auto::Bands::read(&store)?;
+    let watched = holding(summaries, "watch");
+    let trips = holding(summaries, "travel");
     let rules = store.rules()?;
     let clients = store.clients()?;
     // Learning is a help, never a reason the queue cannot be read.
@@ -226,10 +262,18 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
     } else {
         None
     };
-    let (mut list, ruled): (Vec<Value>, Vec<Value>) = conversations(&summaries, oldest_first)
+    let (mut list, ruled): (Vec<Value>, Vec<Value>) = conversations(summaries, oldest_first)
         .into_iter()
         .map(|mut c| {
             let sender = c["from"]["email"].as_str().unwrap_or_default().to_owned();
+            let thread = c["threadId"].as_str().unwrap_or_default().to_owned();
+            // New mail in a conversation you watch, or in a trip's, comes back to you.
+            c["watched"] = json!(watched.contains(&thread));
+            c["trip"] = json!(trips.contains(&thread));
+            c["exception"] = json!(super::kinds::exception(
+                c["subject"].as_str().unwrap_or_default(),
+                c["snippet"].as_str().unwrap_or_default(),
+            ));
             if let Some(rule) = rule_for(&rules, &sender).filter(|r| FILING.contains(r)) {
                 c["rule"] = json!(rule);
             }
@@ -249,6 +293,8 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
                         .as_ref()
                         .is_some_and(|known| new_sender(known, &rules, account, &sender))
             );
+            let never = rule_for(&rules, &sender) == Some("never_automate");
+            c["band"] = json!(bands.band(&c, never));
             c
         })
         .partition(|c| c["rule"].is_null());
@@ -317,7 +363,7 @@ pub(super) fn change(
         "noise" | "digest" | "invite" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
         // Filed: archived with the one category that says what kind of mail it is, so it can be
         // found by it in Outlook. Know mail also goes to Hermes's memory from the record kept here.
-        "finance" | "order" | "know" => json!({
+        "finance" | "order" | "know" | "trip" => json!({
             "removeLabelIds": ["INBOX", "UNREAD"],
             "categories": [kind(decision)],
         }),
@@ -341,6 +387,7 @@ pub(super) fn kind(decision: &str) -> &'static str {
     match decision {
         "finance" => "Finance",
         "order" => "Orders",
+        "trip" => "Travel",
         _ => "Know",
     }
 }
@@ -349,7 +396,7 @@ pub(super) fn kind(decision: &str) -> &'static str {
 pub(super) fn archives(decision: &str) -> bool {
     matches!(
         decision,
-        "noise" | "digest" | "know" | "order" | "finance" | "reply" | "invite"
+        "noise" | "digest" | "know" | "order" | "finance" | "reply" | "invite" | "trip"
     )
 }
 
@@ -426,6 +473,8 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         None if map.get("source").is_none_or(Value::is_null) => "you",
         Some("you") => "you",
         Some("rule") => "rule",
+        // The runner, filing a conversation above an automatic threshold you turned on.
+        Some("auto") => "auto",
         _ => return Err(INVALID),
     };
     let account = account(&map)?.to_owned();
@@ -488,6 +537,16 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         .collect();
     let decision_ids = store.record(&account, &thread, decision, source, &rows)?;
     store.suggested(&decision_ids, suggested, confidence)?;
+    // What the Digest, Orders & Receipts and trips keep is read after the answer: the mail is
+    // already where it belongs.
+    if matches!(decision, "digest" | "order" | "travel") && !succeeded.is_empty() {
+        tokio::spawn(super::kinds::capture(
+            account.clone(),
+            thread.clone(),
+            decision.to_owned(),
+            succeeded.clone(),
+        ));
+    }
     Ok(json!({
         "decisionIds": decision_ids,
         "succeededIds": succeeded,

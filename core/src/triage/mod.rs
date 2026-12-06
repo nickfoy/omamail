@@ -1,9 +1,13 @@
 //! Triage (this fork's own, see docs/TRIAGE.md): the local store and the `triage.*` methods over it.
 //! Kept in its own directory so the fork stays easy to rebase on upstream.
 
+mod auto;
+mod digest;
 mod history;
+mod kinds;
 mod learn;
 mod queue;
+mod runner;
 pub(crate) mod store;
 
 use serde_json::Value;
@@ -23,6 +27,18 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.clients" => queue::clients(params),
         "triage.clientSuggestions" => queue::client_suggestions(params),
         "triage.replied" => Box::pin(queue::replied(params)).await,
+        "triage.run" => Box::pin(runner::run(params)).await,
+        "triage.automation" => auto::automation(params),
+        "triage.setAutomation" => auto::set_automation(params),
+        "triage.automated" => auto::automated(params),
+        "triage.digestPending" => digest::pending(params),
+        "triage.digestSave" => digest::save(params),
+        "triage.digests" => digest::list(params),
+        "triage.digestOpened" => digest::opened(params),
+        "triage.digestVote" => digest::vote(params),
+        "triage.orders" => kinds::orders(params),
+        "triage.business" => kinds::business(params),
+        "triage.trips" => kinds::trips(params),
         _ => Err("method_not_found"),
     }
 }
