@@ -24,7 +24,7 @@ function conversation(n: number, ids: string[]) {
   };
 }
 
-type Options = { delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean };
+type Options = { delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean; ai?: boolean };
 
 function backend(calls: { method: string; params: any }[], options: Options = {}) {
   return {
@@ -87,6 +87,15 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             } : null } };
           case "m365.respond":
             return { result: { response: params.response } };
+          case "agent.providerStatus":
+            return { result: { available: options.ai === true, provider: options.ai ? "claude" : "" } };
+          case "agent.jobStart":
+            return { result: { id: "job1" } };
+          case "agent.jobShow":
+            return { result: { job: { id: "job1", state: "done" }, output:
+              'Here it is: {"ask": "Wants the revised quote by Friday", "changed": "She accepted the 3-year term", "replies": ["Yes, Friday works.", "Not this week, sorry."]}' } };
+          case "agent.jobForget":
+            return { result: {} };
           case "triage.rule":
             return { result: { pattern: params.pattern, rule: params.rule, prior: null } };
           case "triage.client":
@@ -390,4 +399,33 @@ test("triage Screener Later shows the queue with the new sender still in it", as
   await app.press("id:triage-screen-later");
   await app.waitFor("id:triage-decisions");
   expect(calls.some((c) => c.method === "triage.rule")).toBe(false);
+});
+
+test("triage shows Claude's TLDR, and a suggestion fills the reply without choosing who it goes to", async () => {
+  const { app, calls } = await start({ ai: true, delivered: true });
+  await app.waitFor("text:Wants the revised quote by Friday");
+  expect(app.shows("text:Changed: She accepted the 3-year term")).toBe(true);
+  const started = calls.find((c) => c.method === "agent.jobStart")!.params;
+  expect(started.provider).toBe("claude");
+  expect(started.payload.messageId).toBe("a1");
+  expect(JSON.parse(started.payload.message).text).toBe("The whole of message a1, well past any preview.");
+  expect(started.payload.threadContext).toContain("Owner, 2026-12-02T10:00:00.000Z: My answer");
+  await app.waitUntil(() => calls.some((c) => c.method === "agent.jobForget"));
+  await app.press("id:triage-reply-open");
+  await app.waitFor("text:To s1@example.com");
+  await app.press("id:triage-suggestion-0");
+  await app.press("id:triage-send");
+  await app.waitFor("text:Subject 2");
+  const composed = calls.find((c) => c.method === "message.compose")?.params.fields;
+  expect(composed.to).toBe("s1@example.com");
+  expect(composed.body.startsWith("Yes, Friday works.\n\n-- \nMe")).toBe(true);
+});
+
+test("triage shows no TLDR when Claude is not available", async () => {
+  const { app, calls } = await start();
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  await app.waitUntil(() => calls.some((c) => c.method === "agent.providerStatus"));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(app.shows("id:triage-tldr")).toBe(false);
+  expect(calls.some((c) => c.method === "agent.jobStart")).toBe(false);
 });

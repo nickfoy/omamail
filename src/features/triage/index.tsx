@@ -162,6 +162,46 @@ const FOLLOW_KINDS = [
   { value: "owe", label: "I owe them" },
 ] as const;
 
+/** A suggestion's button: its opening words. */
+export function suggestionLabel(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 48 ? line.slice(0, 47).trimEnd() + "…" : line;
+}
+
+/** The TLDR: what the sender wants, and what changed, written by Claude. */
+function Tldr(props: { conversation: Conversation }) {
+  // The brief is asked for once the reader holds the newest message's text and
+  // the earlier messages are known.
+  effect(() => {
+    const c = props.conversation;
+    const thread = triage.earlier(c);
+    if (reader.id() !== c.latestId || thread.state === "loading") return;
+    const body = reader.bodyText();
+    if (!body.trim()) return;
+    untracked(() => triage.requestBrief(c, body, thread.earlier));
+  });
+  const state = () => triage.brief(props.conversation);
+  return (
+    <If when={state() !== null && state()!.state !== "off"}>
+      <View testID="triage-tldr" class="flex-row flex-wrap items-baseline gap-x-3 gap-y-1">
+        <Text class={cx(TYPE.sm, TEXT.accent, "font-semibold")}>TLDR</Text>
+        <If when={state()!.state === "loading"}>
+          <Text class={TEXT.caption}>Claude is reading the conversation...</Text>
+        </If>
+        <If when={state()!.state === "error"}>
+          <Text class={TEXT.caption}>No summary this time</Text>
+        </If>
+        <If when={state()!.state === "ready"}>
+          <Text testID="triage-tldr-ask" class={TEXT.body}>{state()!.brief!.ask}</Text>
+          <If when={state()!.brief!.changed !== ""}>
+            <Text class={TEXT.caption}>{`Changed: ${state()!.brief!.changed}`}</Text>
+          </If>
+        </If>
+      </View>
+    </If>
+  );
+}
+
 function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; onClose: () => void }) {
   const mode = signal<InlineReplyMode>("reply");
   const picking = signal(false);
@@ -191,6 +231,21 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
         <SegmentedControl label="Reply to" options={REPLY_MODES} value={mode()} onChange={(m: InlineReplyMode) => mode.set(m)} />
         <Text testID="triage-reply-to" class={cx(TEXT.caption, "flex-1")}>{recipients()}</Text>
       </View>
+      <If when={(triage.brief(props.conversation)?.brief?.replies.length ?? 0) > 0}>
+        <View testID="triage-suggestions" class="flex-row flex-wrap items-center gap-2">
+          <Text class={TEXT.caption}>Suggested</Text>
+          <Each of={triage.brief(props.conversation)!.brief!.replies} key={(r: string) => r}>
+            {(r: () => string, i: () => number) => (
+              <Button
+                testID={`triage-suggestion-${i()}`}
+                size="small"
+                label={suggestionLabel(r())}
+                onPress={() => triage.setDraft(props.conversation, r())}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
       <TextEditor
         testID="triage-reply-text"
         label="Reply"
@@ -611,6 +666,7 @@ function Body() {
             conversation={triage.current()!}
             position={`${total()} waiting${q().complete ? "" : " (newest 1,000 of this Inbox)"}`}
           />
+          <Tldr conversation={triage.current()!} />
           <Earlier conversation={triage.current()!} />
           <Decisions conversation={triage.current()!} deadlines={q().deadlines} />
         </View>

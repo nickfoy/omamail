@@ -17,6 +17,7 @@ import { toast } from "../../ui";
 import { deliveryStateOf, sendInlineReply, undoInlineReply, type InlineReplyMode } from "../compose/store";
 import { reader } from "../reader";
 import * as Unsub from "../../mail/message/unsubscribe";
+import { briefOf, requestBrief, type BriefState } from "./brief";
 
 export type Decision = "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel" | "invite";
 export type Response = "accept" | "tentative" | "decline";
@@ -616,6 +617,27 @@ export const triage = {
     answeringSignal.set("");
     // Still in front: nothing else has moved the run on while the answer went.
     if (untracked(() => triage.current())?.threadId === conversation.threadId) triage.decide("invite");
+  },
+
+  /** The conversation's TLDR and reply suggestions, once asked for. */
+  brief(conversation: Conversation): BriefState | null {
+    return briefOf(accountIdSignal(), conversation.threadId);
+  },
+  /** Asks Claude for the TLDR and suggestions, from the newest message's text and the earlier ones. */
+  requestBrief(conversation: Conversation, body: string, earlier: ThreadMessage[]) {
+    const from = conversation.from?.name?.trim() || conversation.from?.email?.trim() || "";
+    requestBrief({
+      accountId: untracked(() => accountIdSignal()),
+      threadId: conversation.threadId,
+      messageId: conversation.latestId,
+      subject: conversation.subject,
+      from,
+      body,
+      earlier: earlier.map((m) => {
+        const who = m.folder === "sent" ? "Owner" : m.from?.name || m.from?.email || "Someone";
+        return `${who}, ${m.date ?? ""}: ${m.snippet}`;
+      }),
+    });
   },
 
   /** The earlier messages of a conversation, read from the store the first time they are asked for. */

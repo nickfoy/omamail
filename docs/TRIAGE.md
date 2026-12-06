@@ -794,7 +794,20 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   each with Undo). **Later** leaves them in the queue for this run. Unlike the
   design's *No*, there is no unsubscribe from the Screener row: the list
   headers are only known once a message is open.
-- Not yet: AI reply suggestions, voice, Delegate, TLDR.
+- **TLDR and reply suggestions**: once the reader holds the newest message's
+  text, Claude is asked once per conversation through the app's agent jobs
+  (`agent.jobStart` with `provider: "claude"`: the CLI runs isolated, without
+  tools or hooks, and the mail goes in the job's payload, never in argv). The
+  newest message's text (up to 12,000 characters) and the earlier messages'
+  snippets go with a fixed request for JSON `{ask, changed, replies}`. The job is
+  read with `agent.jobShow` and then forgotten, so it does not stay in the
+  assistant's list. "TLDR" shows the ask and "Changed: …"; the reply row shows
+  up to three *Suggested* buttons that only fill the editor (recipients,
+  account and Send stay Triage's own). Anything but the JSON asked for is no
+  brief. Without Claude available, nothing shows. Not yet prepared in advance
+  for the next conversations: the newest message's text is only read when it is
+  in front.
+- Not yet: voice, Delegate; piles and the session order (phases 3 and 4).
 
 ### Privacy
 
@@ -816,7 +829,10 @@ Hermes. A setting can restrict AI work per mailbox.
 | 7. Hermes | MCP/CLI for Hermes; Delegate to Dale and Ready to send; Hermes send guard; morning brief; Watch updates, clock alerts and the Digest to Dale; Digest *Save* and Know to Hermes memory; Hermes memory as reply context | R10, R11 (brief), R18 (Hermes) |
 | 8. Teams and filing | Teams chats in the queues; filing into folders | R17 |
 
-Phase 2 is usable on its own. Phase 3 is early on purpose: history bootstrap is
+Phase 2 was built on 2026-12-06, except the parts that need later phases: the
+piles and the session order around them (phases 3 and 4), Delegate (phase 6),
+voice, TLDRs prepared ahead of time, and client clocks in working hours
+(phase 5). Phase 2 is usable on its own. Phase 3 is early on purpose: history bootstrap is
 what makes piles and automation useful within days rather than weeks.
 
 ## Decisions taken
