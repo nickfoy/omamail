@@ -565,3 +565,48 @@ fn four_requests_at_a_time_per_mailbox_and_not_for_the_whole_process() {
     assert!(slots("m365:slots-b@example.org").try_acquire().is_ok());
     drop(held);
 }
+
+#[test]
+fn a_row_carries_outlook_categories_and_the_follow_up_flag_into_its_summary() {
+    let message = graph_message(json!({
+        "categories": ["Act", "Client\nAcme", "", "Act", 7],
+        "flag": {
+            "flagStatus": "flagged",
+            "dueDateTime": {"dateTime": "2026-12-12T17:00:00.0000000", "timeZone": "UTC"},
+            "startDateTime": {"dateTime": "2026-12-05T09:00:00.0000000", "timeZone": "UTC"},
+        },
+    }));
+    let row = model::row(&message, &roles()).unwrap();
+    // Names are untrusted text: a line break is flattened, empty, repeated and non-string names dropped.
+    assert_eq!(row["categories"], json!(["Act", "Client Acme"]));
+    assert_eq!(
+        row["followUp"],
+        json!({
+            "status": "flagged",
+            "due": {"dateTime": "2026-12-12T17:00:00.0000000", "timeZone": "UTC"},
+            "start": {"dateTime": "2026-12-05T09:00:00.0000000", "timeZone": "UTC"},
+        })
+    );
+    let shown = crate::message::content::summarize(&row, 0).unwrap();
+    assert_eq!(
+        (shown["categories"].clone(), shown["followUp"]["due"]["dateTime"].clone()),
+        (json!(["Act", "Client Acme"]), json!("2026-12-12T17:00:00.0000000"))
+    );
+    assert_eq!(shown["starred"], true);
+
+    let plain = model::row(&graph_message(json!({})), &roles()).unwrap();
+    assert_eq!((plain["categories"].clone(), plain["followUp"].clone()), (json!([]), json!(null)));
+    let cleared = model::row(
+        &graph_message(json!({"flag": {"flagStatus": "notFlagged"}})),
+        &roles(),
+    )
+    .unwrap();
+    assert_eq!(
+        cleared["followUp"],
+        json!({"status": "notFlagged", "due": null, "start": null})
+    );
+    // Too many categories are cut at the bound rather than trusted.
+    let many: Vec<String> = (0..100).map(|n| format!("c{n}")).collect();
+    let row = model::row(&graph_message(json!({"categories": many})), &roles()).unwrap();
+    assert_eq!(row["categories"].as_array().unwrap().len(), 32);
+}

@@ -192,7 +192,7 @@ impl Query {
 }
 
 /// What a listing and a header read ask Graph for: the properties `row` shows, and no body.
-pub(super) const ROW_SELECT: &str = "id,conversationId,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,flag,isDraft,bodyPreview";
+pub(super) const ROW_SELECT: &str = "id,conversationId,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,flag,categories,isDraft,bodyPreview";
 
 const HEADER_MAX: usize = 998;
 const NAME_MAX: usize = 256;
@@ -404,5 +404,42 @@ fn resource(message: &Value, roles: &Roles, id: String, payload: Value) -> Value
         "threadId":thread(message).unwrap_or_else(|| id.clone()),"id":id,"labelIds":labels(message, roles),
         "internalDate":date.map(|date| date.timestamp_millis().to_string()).unwrap_or_default(),
         "sizeEstimate":0,"snippet":snippet(&message["bodyPreview"]),"payload":payload,
+        "categories":categories(&message["categories"]),"followUp":follow_up(&message["flag"]),
     })
+}
+
+/// Outlook allows a message a few dozen categories; more, or longer names, are not real mail.
+const CATEGORIES_MAX: usize = 32;
+const CATEGORY_MAX: usize = 255;
+
+/// The message's Outlook category names, as untrusted text: flattened, bounded, empty and repeated
+/// names left out.
+fn categories(value: &Value) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in value.as_array().into_iter().flatten().take(CATEGORIES_MAX) {
+        let name = flat(name, CATEGORY_MAX);
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The follow-up flag as Graph states it: `flagged`, `complete` or `notFlagged`, and the due and
+/// start times in the time zone Graph names. `null` when Graph gave no flag status it knows.
+fn follow_up(flag: &Value) -> Value {
+    let status = match flag["flagStatus"].as_str() {
+        Some(status @ ("flagged" | "complete" | "notFlagged")) => status,
+        _ => return Value::Null,
+    };
+    let when = |value: &Value| {
+        let date_time = flat(&value["dateTime"], 40);
+        let time_zone = flat(&value["timeZone"], 64);
+        if date_time.is_empty() {
+            Value::Null
+        } else {
+            json!({"dateTime":date_time,"timeZone":time_zone})
+        }
+    };
+    json!({"status":status,"due":when(&flag["dueDateTime"]),"start":when(&flag["startDateTime"])})
 }
