@@ -722,9 +722,8 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
 - Travel and Orders show on every conversation for now; showing them only
   when a message looks like one comes with the learning (phase 3).
 - Not yet: earlier messages of the conversation, AI reply suggestions, voice,
-  Delegate, Priority and
-  the client list, Unsubscribe + Noise forever, Accept/Decline, TLDR, reply
-  suggestions, Screener, sender rules.
+  Delegate, Priority and the client list, Unsubscribe + Noise forever,
+  Accept/Decline, TLDR, Screener, sender rules.
 
 ### Privacy
 
