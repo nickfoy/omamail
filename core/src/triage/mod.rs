@@ -2,6 +2,7 @@
 //! Kept in its own directory so the fork stays easy to rebase on upstream.
 
 mod history;
+mod learn;
 mod queue;
 pub(crate) mod store;
 
@@ -20,6 +21,7 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.rules" => queue::rules(params),
         "triage.client" => queue::client(params),
         "triage.clients" => queue::clients(params),
+        "triage.clientSuggestions" => queue::client_suggestions(params),
         "triage.replied" => Box::pin(queue::replied(params)).await,
         _ => Err("method_not_found"),
     }

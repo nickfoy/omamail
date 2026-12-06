@@ -28,7 +28,7 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
-fn emails(value: &Value) -> Vec<String> {
+pub(super) fn emails(value: &Value) -> Vec<String> {
     value
         .as_array()
         .map(|list| {

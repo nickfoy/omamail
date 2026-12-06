@@ -455,6 +455,36 @@ type. 90% means about 90% of past suggestions at that level matched you.
 explicit decisions before it can be fully automated (it can be piled before
 that). Skip is never training data; Undo removes the undone decision.
 
+### Built (phase 3)
+
+- `core/src/triage/learn.rs` reads every received message in the store (about
+  33,000 over 12 months on 2026-12-06), leaving out mail from your own four
+  addresses. What teaches what: your Triage decision (weight 3) or a rule's
+  (1); else replied (you wrote in the conversation after it), a kind or state
+  category, flagged (Act), archived or deleted unread (Noise). Read-and-kept
+  mail teaches nothing yet: "Watch or FYI" needs the views of phase 5.
+- Features: sender address and domain, mailbox, To / Cc / neither, client,
+  subject words (the `[EXTERNAL]` / `INTERNAL` tags are ignored). Multinomial
+  naive Bayes, rebuilt in memory only when the store's messages or decisions
+  change (about 0.8 s on the full history).
+- Confidence: five-fold cross-validation by conversation, per decision and
+  score band; shown only from ten samples. On the first real run: Noise right
+  96% of the time, Reply 74%; Digest, Orders, Finance and Know too new to
+  measure.
+- Each queued conversation carries `suggestion {decision, confidence, score,
+  reason}`. The screen stars the button and shows "Suggested: Noise · 94% ·
+  14 of 15 from this sender went unread or to Noise" from 60%. Below that, or
+  with nothing learned, Claude's decision and reason from the TLDR call show
+  instead ("Claude suggests: …"); Claude is given the same evidence line as
+  history. What was suggested (and its confidence) is kept with each decision
+  in `decisions.suggested` / `confidence`, so live accuracy can replace the
+  cross-validated one when the thresholds of phase 4 need it.
+- Client domain learning: *Rules & clients* lists up to ten domains you replied
+  to in at least half of five or more conversations ("acme.com · you replied
+  in 14 of 16 conversations") with **Add** and **Not a client**; the no's are
+  kept in the app's settings (`triage.json`, `notClients`). Public mail
+  services and your own domains are never proposed.
+
 ## Automation and pre-triage
 
 R03, R08. The background runner triages new mail as it arrives. Each suggestion
@@ -830,7 +860,7 @@ Hermes. A setting can restrict AI work per mailbox.
 | 8. Teams and filing | Teams chats in the queues; filing into folders | R17 |
 
 Phase 2 was built on 2026-12-06, except the parts that need later phases: the
-piles and the session order around them (phases 3 and 4), Delegate (phase 6),
+piles and the session order around them (phases 3 and 4), Delegate (phase 5),
 voice, TLDRs prepared ahead of time, and client clocks in working hours
 (phase 5). Phase 2 is usable on its own. Phase 3 is early on purpose: history bootstrap is
 what makes piles and automation useful within days rather than weeks.

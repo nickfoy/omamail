@@ -34,6 +34,11 @@
 //!   (never corresponded with in any mailbox, no sender rule, not a client) carries `screen: true`.
 //!   Letting a sender in is the rule `screened_in`.
 //!
+//! - Learning: each queued conversation carries `suggestion: {decision, confidence, score, reason}`
+//!   (see `learn`), or null before anything is learned. `decide` takes the `suggested` decision and
+//!   its `confidence` shown when you decided, and keeps them with yours. `clientSuggestions {}`
+//!   proposes client domains.
+//!
 //! Skip is not a decision: the screen moves on and nothing is recorded.
 //!
 //! Only Microsoft 365 accounts for now.
@@ -213,6 +218,8 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
     let store = Store::open()?;
     let rules = store.rules()?;
     let clients = store.clients()?;
+    // Learning is a help, never a reason the queue cannot be read.
+    let learned = super::learn::learned(&store, &clients).ok();
     // Until the mailbox's past mail is read, nobody can be told apart as new.
     let known = if store.history_done(account)? {
         Some(store.known_senders()?)
@@ -228,6 +235,14 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
             }
             let client = client_of(&clients, &sender).is_some();
             c["client"] = json!(client);
+            if let Some(learned) = &learned {
+                let to = super::history::emails(&c["to"]);
+                let cc = super::history::emails(&c["cc"]);
+                let subject = c["subject"].as_str().unwrap_or_default().to_owned();
+                c["suggestion"] = learned
+                    .suggest(account, &sender, &to, &cc, &subject, client)
+                    .unwrap_or(Value::Null);
+            }
             c["screen"] = json!(
                 !client
                     && known
@@ -380,8 +395,32 @@ fn strings(value: &Value) -> Vec<String> {
 pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
     let map = only(
         params,
-        &["accountId", "threadId", "ids", "decision", "due", "source"],
+        &[
+            "accountId",
+            "threadId",
+            "ids",
+            "decision",
+            "due",
+            "source",
+            "suggested",
+            "confidence",
+        ],
     )?;
+    // What was suggested when you decided, kept beside your decision to measure suggestions by.
+    let suggested = match map.get("suggested") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if super::learn::LABELS.contains(&s.as_str()) => Some(s.as_str()),
+        Some(_) => return Err(INVALID),
+    };
+    let confidence = match map.get("confidence") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => Some(
+            n.as_f64()
+                .filter(|c| (0.0..=1.0).contains(c))
+                .ok_or(INVALID)?,
+        ),
+        Some(_) => return Err(INVALID),
+    };
     // `rule`: the decision a sender rule made, which the app applies for you.
     let source = match map.get("source").and_then(Value::as_str) {
         None if map.get("source").is_none_or(Value::is_null) => "you",
@@ -448,6 +487,7 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         .map(|id| (id.clone(), details.remove(id).unwrap_or_default()))
         .collect();
     let decision_ids = store.record(&account, &thread, decision, source, &rows)?;
+    store.suggested(&decision_ids, suggested, confidence)?;
     Ok(json!({
         "decisionIds": decision_ids,
         "succeededIds": succeeded,
@@ -705,7 +745,7 @@ pub(super) fn rule_for<'a>(rules: &'a [(String, String)], sender: &str) -> Optio
 }
 
 /// Mail domains anyone can have an address at: a client there is one address, not the domain.
-const PUBLIC_DOMAINS: [&str; 22] = [
+pub(super) const PUBLIC_DOMAINS: [&str; 22] = [
     "gmail.com",
     "googlemail.com",
     "outlook.com",
@@ -808,6 +848,16 @@ pub(super) fn client(params: &Value) -> Result<Value, &'static str> {
     let client = map.get("client").and_then(Value::as_bool).ok_or(INVALID)?;
     let prior = Store::open()?.set_client(&key, client)?;
     Ok(json!({"key": key, "client": client, "prior": prior}))
+}
+
+/// `clientSuggestions {}`: domains history says may be clients,
+/// `{suggestions: [{key, replied, threads}]}`, most replied to first.
+pub(super) fn client_suggestions(params: &Value) -> Result<Value, &'static str> {
+    only(params, &[])?;
+    let store = Store::open()?;
+    let found =
+        super::learn::client_suggestions(&store.examples()?, &store.clients()?, &PUBLIC_DOMAINS);
+    Ok(json!({"suggestions": found}))
 }
 
 /// `clients {}`: the client list, `{clients: [{key, name}]}`.

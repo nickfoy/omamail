@@ -223,7 +223,8 @@
     "triage.rule",
     "triage.rules",
     "triage.client",
-    "triage.clients"
+    "triage.clients",
+    "triage.clientSuggestions"
   ],
   "contractCases": [
     {

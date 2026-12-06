@@ -17,6 +17,7 @@ import { toast } from "../../ui";
 import { deliveryStateOf, sendInlineReply, undoInlineReply, type InlineReplyMode } from "../compose/store";
 import { reader } from "../reader";
 import * as Unsub from "../../mail/message/unsubscribe";
+import { Backend } from "omamail-native";
 import { briefOf, requestBrief, type BriefState } from "./brief";
 
 export type Decision = "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel" | "invite";
@@ -59,7 +60,29 @@ export interface Conversation {
   client?: boolean;
   /** The newest sender is new: never corresponded with, no rule. */
   screen?: boolean;
+  /** What learning suggests: `confidence` is measured, null until there is enough history. */
+  suggestion?: Suggestion | null;
 }
+
+export interface Suggestion {
+  decision: string;
+  confidence: number | null;
+  score: number;
+  /** The evidence, in a phrase: "you replied to 6 of 8 from this sender". */
+  reason: string;
+  /** Where it came from: learning, or Claude when learning was unsure. */
+  by?: "model" | "claude";
+}
+
+/** A domain history says may be a client. */
+export interface ClientSuggestion {
+  key: string;
+  replied: number;
+  threads: number;
+}
+
+/** A suggestion learning is sure enough of to put a star on. */
+export const SURE = 0.6;
 
 /** A message of a conversation, as the triage store holds it. */
 export interface ThreadMessage {
@@ -145,6 +168,35 @@ const ruleRunsSignal = signal<Record<string, RuleRun>>({});
 /** Mailboxes whose new senders were left for later on this run. */
 const screenLaterSignal = signal<Record<string, true>>({});
 export type ScreenAnswer = "yes" | "client" | "digest" | "no";
+const suggestionsSignal = signal<{ state: "idle" | "loading" | "ready"; list: ClientSuggestion[] }>({ state: "idle", list: [] });
+/** Client domains you said no to; kept in the app's settings (`triage.json`). */
+const CONFIG = "triage.json";
+const dismissedSignal = signal<string[] | null>(null);
+
+function dismissed(): string[] {
+  const known = dismissedSignal();
+  if (known) return known;
+  let list: string[] = [];
+  try {
+    const value = JSON.parse(String(Backend.readConfig(CONFIG) ?? "{}"));
+    if (Array.isArray(value?.notClients)) list = value.notClients.filter((k: unknown) => typeof k === "string");
+  } catch {
+    // An unreadable file is no dismissals.
+  }
+  untracked(() => dismissedSignal.set(list));
+  return list;
+}
+
+async function loadSuggestions() {
+  suggestionsSignal.set({ state: "loading", list: [] });
+  try {
+    const answer = await call<{ suggestions: ClientSuggestion[] }>("triage.clientSuggestions", {});
+    suggestionsSignal.set({ state: "ready", list: answer.suggestions ?? [] });
+  } catch {
+    suggestionsSignal.set({ state: "ready", list: [] });
+  }
+}
+
 const clientsSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; clients: { key: string; name: string }[] }>({ state: "idle", clients: [] });
 const rulesSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; rules: SenderRule[] }>({ state: "idle", rules: [] });
 /** Conversations' earlier messages, by mailbox and conversation, as they are asked for. */
@@ -315,8 +367,11 @@ function decideOn(
 ): Step {
   const q = untracked(() => queueOf(accountId));
   const at = Math.max(0, q.conversations.findIndex((c) => c.threadId === conversation.threadId));
+  // What was suggested goes with what you chose: that is how suggestions are measured.
+  const shown = untracked(() => triage.suggested(conversation));
   const request = call<{ decisionIds: number[]; failedIds: string[]; error?: string | null }>("triage.decide", {
     accountId, threadId: conversation.threadId, ids: conversation.ids, decision, ...(due ? { due } : {}),
+    ...(shown ? { suggested: shown.decision, confidence: shown.confidence } : {}),
   });
   const step: Step = {
     accountId, conversation, at, kind: decision,
@@ -516,6 +571,33 @@ export const triage = {
     if (found.state === "idle") untracked(() => void loadClients());
     return found;
   },
+  /** Domains history says may be clients, less the ones you said no to and the listed ones. */
+  clientSuggestions(): ClientSuggestion[] {
+    const found = suggestionsSignal();
+    if (found.state === "idle") untracked(() => void loadSuggestions());
+    const no = dismissed();
+    const listed = clientsSignal().clients.map((c) => c.key);
+    return found.list.filter((c) => !no.includes(c.key) && !listed.includes(c.key));
+  },
+  /** Not a client: the suggestion is not made again. */
+  dismissClient(key: string) {
+    const next = [...new Set([...untracked(() => dismissed()), key])];
+    dismissedSignal.set(next);
+    try {
+      let file: Record<string, unknown> = {};
+      try {
+        file = JSON.parse(String(Backend.readConfig(CONFIG) ?? "{}")) ?? {};
+      } catch {
+        file = {};
+      }
+      void Promise.resolve(Backend.writeConfig(CONFIG, JSON.stringify({ ...file, notClients: next }))).catch(
+        (error: unknown) => toast({ kind: "error", title: "That was not saved", description: message(error) }),
+      );
+    } catch (error) {
+      toast({ kind: "error", title: "That was not saved", description: message(error) });
+    }
+  },
+
   /** Adds a domain or address typed by hand; answers whether it was taken. */
   async addClient(key: string): Promise<boolean> {
     try {
@@ -619,6 +701,20 @@ export const triage = {
     if (untracked(() => triage.current())?.threadId === conversation.threadId) triage.decide("invite");
   },
 
+  /**
+   * The suggestion to show: learning's when it is sure, else Claude's from the
+   * TLDR call; null when there is neither.
+   */
+  suggested(conversation: Conversation): Suggestion | null {
+    const own = conversation.suggestion ?? null;
+    if (own && (own.confidence ?? 0) >= SURE) return { ...own, by: "model" };
+    const brief = briefOf(accountIdSignal(), conversation.threadId)?.brief;
+    if (brief && brief.decision) {
+      return { decision: brief.decision, confidence: null, score: 0, reason: brief.why, by: "claude" };
+    }
+    return null;
+  },
+
   /** The conversation's TLDR and reply suggestions, once asked for. */
   brief(conversation: Conversation): BriefState | null {
     return briefOf(accountIdSignal(), conversation.threadId);
@@ -633,6 +729,7 @@ export const triage = {
       subject: conversation.subject,
       from,
       body,
+      history: conversation.suggestion?.reason ?? "",
       earlier: earlier.map((m) => {
         const who = m.folder === "sent" ? "Owner" : m.from?.name || m.from?.email || "Someone";
         return `${who}, ${m.date ?? ""}: ${m.snippet}`;

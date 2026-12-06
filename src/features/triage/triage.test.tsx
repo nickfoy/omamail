@@ -24,7 +24,11 @@ function conversation(n: number, ids: string[]) {
   };
 }
 
-type Options = { delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean; ai?: boolean };
+type Options = {
+  delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean; ai?: boolean;
+  /** Learning's suggestion for the first conversation, and how sure it is. */
+  suggest?: number;
+};
 
 function backend(calls: { method: string; params: any }[], options: Options = {}) {
   return {
@@ -36,7 +40,9 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: { revision: "r1", registry: { version: 1, accounts: ACCOUNTS, activeId: "" } } };
           case "triage.queue": {
             const list = params.accountId === "m365:me@contoso.com"
-              ? [{ ...conversation(1, ["a1", "a2"]), client: params.order === "priority", oldest: new Date(Date.now() - 26 * 3_600_000).toISOString() },
+              ? [{ ...conversation(1, ["a1", "a2"]), client: params.order === "priority", oldest: new Date(Date.now() - 26 * 3_600_000).toISOString(),
+                  suggestion: options.suggest === undefined ? null
+                    : { decision: "noise", confidence: options.suggest, score: 0.99, reason: "14 of 15 from this sender went unread or to Noise" } },
                 conversation(2, ["b1"]), { ...conversation(3, ["c1"]), screen: options.screen === true }]
               : [];
             const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
@@ -93,7 +99,9 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: { id: "job1" } };
           case "agent.jobShow":
             return { result: { job: { id: "job1", state: "done" }, output:
-              'Here it is: {"ask": "Wants the revised quote by Friday", "changed": "She accepted the 3-year term", "replies": ["Yes, Friday works.", "Not this week, sorry."]}' } };
+              'Here it is: {"ask": "Wants the revised quote by Friday", "changed": "She accepted the 3-year term", "replies": ["Yes, Friday works.", "Not this week, sorry."], "decision": "finance", "why": "A statement with nothing to do"}' } };
+          case "triage.clientSuggestions":
+            return { result: { suggestions: [{ key: "globex.example", replied: 4, threads: 5 }, { key: "acme.example", replied: 9, threads: 9 }] } };
           case "agent.jobForget":
             return { result: {} };
           case "triage.rule":
@@ -116,7 +124,9 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
       "Backend.shutdown": () => undefined,
       "Backend.os": () => "linux",
       "Backend.readConfig": (name: string) => (name === "analytics.json" ? "false" : null),
-      "Backend.writeConfig": () => undefined,
+      "Backend.writeConfig": (name: string, text: string) => {
+        calls.push({ method: "Backend.writeConfig", params: { name, text } });
+      },
     },
   };
 }
@@ -428,4 +438,33 @@ test("triage shows no TLDR when Claude is not available", async () => {
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(app.shows("id:triage-tldr")).toBe(false);
   expect(calls.some((c) => c.method === "agent.jobStart")).toBe(false);
+});
+
+test("triage stars the suggested decision with its measured confidence and reason, and keeps it with yours", async () => {
+  const { app, calls } = await start({ suggest: 0.94 });
+  await app.waitFor("text:Suggested: Noise · 94% · 14 of 15 from this sender went unread or to Noise");
+  expect(app.shows("text:Noise ★")).toBe(true);
+  await app.press("id:triage-noise");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params).toMatchObject({ decision: "noise", suggested: "noise", confidence: 0.94 });
+});
+
+test("triage shows Claude's suggestion when learning is unsure", async () => {
+  const { app } = await start({ suggest: 0.3, ai: true });
+  await app.waitFor("text:Claude suggests: Finance · A statement with nothing to do");
+  expect(app.shows("text:Finance ★")).toBe(true);
+  expect(app.shows("text:Noise ★")).toBe(false);
+});
+
+test("triage proposes client domains from history, and Not a client is remembered", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-rules-open");
+  await app.waitFor("text:globex.example · you replied in 4 of 5 conversations");
+  // A domain already on the list is not proposed.
+  expect(app.shows("id:triage-client-suggestion-acme.example")).toBe(false);
+  await app.press("id:triage-client-dismiss-globex.example");
+  await settle();
+  expect(app.shows("id:triage-client-suggestion-globex.example")).toBe(false);
+  const saved = calls.find((c) => c.method === "Backend.writeConfig" && c.params.name === "triage.json");
+  expect(JSON.parse(saved!.params.text)).toEqual({ notClients: ["globex.example"] });
 });

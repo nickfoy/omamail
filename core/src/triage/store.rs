@@ -362,7 +362,115 @@ pub(crate) struct Decision {
     pub undone: bool,
 }
 
+/// One received message as learning reads it: its headers, what you did with it, and the
+/// decision you (or a rule) took on it in Triage, if any.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Example {
+    pub account: String,
+    pub id: String,
+    pub thread_id: String,
+    pub folder: String,
+    pub date: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    pub unread: bool,
+    pub flagged: bool,
+    pub categories: Vec<String>,
+    /// You sent a message in the conversation after it.
+    pub replied: bool,
+    /// The latest decision on it that was not undone, and who took it (`you` or `rule`).
+    pub decided: Option<(String, String)>,
+}
+
 impl Store {
+    /// Every received message the store holds, for learning.
+    pub(crate) fn examples(&self) -> Result<Vec<Example>, &'static str> {
+        use std::collections::HashMap;
+        // When you last wrote in each conversation, and the latest live decision on each message:
+        // read once, so each message costs nothing more.
+        let mut sent: HashMap<(String, String), String> = HashMap::new();
+        let rows = self
+            .conn
+            .prepare(
+                "SELECT account, thread_id, max(date) FROM messages
+                 WHERE folder = 'sent' AND date IS NOT NULL GROUP BY account, thread_id",
+            )
+            .map_err(failed)?
+            .query_map([], |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        sent.extend(rows);
+        let mut decided: HashMap<(String, String), (String, String)> = HashMap::new();
+        let rows = self
+            .conn
+            .prepare(
+                "SELECT account, message_id, decision, source FROM decisions
+                 WHERE undone_at IS NULL ORDER BY id",
+            )
+            .map_err(failed)?
+            .query_map([], |row| {
+                Ok(((row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)))
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        decided.extend(rows);
+        let mut examples: Vec<Example> = self
+            .conn
+            .prepare(
+                "SELECT account, id, thread_id, folder, coalesce(date, ''), lower(from_email),
+                        to_emails, cc_emails, subject, unread, flag_status != 'notFlagged', categories
+                 FROM messages WHERE folder != 'sent'",
+            )
+            .map_err(failed)?
+            .query_map([], |row| {
+                let list = |at: usize| -> rusqlite::Result<Vec<String>> {
+                    let text: String = row.get(at)?;
+                    Ok(serde_json::from_str(&text).unwrap_or_default())
+                };
+                Ok(Example {
+                    account: row.get(0)?,
+                    id: row.get(1)?,
+                    thread_id: row.get(2)?,
+                    folder: row.get(3)?,
+                    date: row.get(4)?,
+                    from: row.get(5)?,
+                    to: list(6)?,
+                    cc: list(7)?,
+                    subject: row.get(8)?,
+                    unread: row.get(9)?,
+                    flagged: row.get(10)?,
+                    categories: list(11)?,
+                    replied: false,
+                    decided: None,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)?;
+        for e in &mut examples {
+            let key = (e.account.clone(), e.thread_id.clone());
+            e.replied = !e.date.is_empty() && sent.get(&key).is_some_and(|last| *last > e.date);
+            e.decided = decided.remove(&(e.account.clone(), e.id.clone()));
+        }
+        Ok(examples)
+    }
+
+    /// How much learning has to read: messages and decisions, to tell when it changed.
+    pub(crate) fn learning_size(&self) -> Result<(i64, i64), &'static str> {
+        self.conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM messages),
+                        (SELECT coalesce(max(id), 0) + count(undone_at) FROM decisions)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(failed)
+    }
+
     /// The header copy of one message, as last seen.
     pub(crate) fn message(&self, account: &str, id: &str) -> Result<Option<Message>, &'static str> {
         self.conn
@@ -576,6 +684,27 @@ impl Store {
         }
         .map_err(failed)?;
         Ok(was)
+    }
+
+    /// Keeps what was suggested beside decisions just recorded.
+    pub(crate) fn suggested(
+        &self,
+        ids: &[i64],
+        suggested: Option<&str>,
+        confidence: Option<f64>,
+    ) -> Result<(), &'static str> {
+        if suggested.is_none() {
+            return Ok(());
+        }
+        let mut put = self
+            .conn
+            .prepare_cached("UPDATE decisions SET suggested = ?2, confidence = ?3 WHERE id = ?1")
+            .map_err(failed)?;
+        for id in ids {
+            put.execute(params![id, suggested, confidence])
+                .map_err(failed)?;
+        }
+        Ok(())
     }
 
     /// The decisions with these ids that exist, in id order.

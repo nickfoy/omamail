@@ -14,7 +14,7 @@ import {
 import { inlineReplyAddresses, type InlineReplyMode } from "../compose/store";
 import { HeldReader, reader } from "../reader";
 import {
-  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type Invitation, type Order, type Rule, type SenderRule, type ThreadMessage, senderPattern,
+  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type ClientSuggestion, type Invitation, type Order, type Suggestion, type Rule, type SenderRule, type ThreadMessage, senderPattern,
 } from "./store";
 
 export { triage } from "./store";
@@ -352,6 +352,9 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
       scope.set("address");
     });
   });
+  const suggestion = () => triage.suggested(props.conversation);
+  // The suggested decision's button carries a star; the others are unchanged.
+  const starred = (decision: string, label: string) => (suggestion()?.decision === decision ? `${label} ★` : label);
   const act = (due: string) => {
     const decision = row() === "bill" ? "bill" : "act";
     row.set("decide");
@@ -363,6 +366,9 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
         <View class="pb-2">
           <InvitationLine invitation={triage.invitation(props.conversation)!} />
         </View>
+      </If>
+      <If when={row() === "decide" && suggestion() !== null}>
+        <Text testID="triage-suggested" class={cx(TEXT.caption, "pb-2")}>{suggestionLine(suggestion()!)}</Text>
       </If>
       <If when={row() === "decide"}>
         <View testID="triage-decisions" class="flex-row flex-wrap items-center gap-2">
@@ -380,22 +386,22 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
           <Button
             testID="triage-reply-open"
             variant={invitationOpen(props.conversation) ? "default" : "primary"}
-            label="Reply..."
+            label={starred("reply", "Reply...")}
             onPress={() => {
               // A reply answers the newest message, so that is the one shown.
               triage.show(props.conversation, props.conversation.latestId);
               row.set("reply");
             }}
           />
-          <Button testID="triage-act" label="Act..." onPress={() => row.set("act")} />
-          <Button testID="triage-noise" label="Noise" onPress={() => triage.decide("noise")} />
-          <Button testID="triage-digest" label="Digest" onPress={() => triage.decide("digest")} />
-          <Button testID="triage-know" label="Know" onPress={() => triage.decide("know")} />
-          <Button testID="triage-watch" label="Watch" onPress={() => triage.decide("watch")} />
-          <Button testID="triage-travel" label="Travel" onPress={() => triage.decide("travel")} />
-          <Button testID="triage-order" label="Orders" onPress={() => triage.decide("order")} />
-          <Button testID="triage-finance" label="Finance" onPress={() => triage.decide("finance")} />
-          <Button testID="triage-bill" label="Bill..." onPress={() => row.set("bill")} />
+          <Button testID="triage-act" label={starred("act", "Act...")} onPress={() => row.set("act")} />
+          <Button testID="triage-noise" label={starred("noise", "Noise")} onPress={() => triage.decide("noise")} />
+          <Button testID="triage-digest" label={starred("digest", "Digest")} onPress={() => triage.decide("digest")} />
+          <Button testID="triage-know" label={starred("know", "Know")} onPress={() => triage.decide("know")} />
+          <Button testID="triage-watch" label={starred("watch", "Watch")} onPress={() => triage.decide("watch")} />
+          <Button testID="triage-travel" label={starred("travel", "Travel")} onPress={() => triage.decide("travel")} />
+          <Button testID="triage-order" label={starred("order", "Orders")} onPress={() => triage.decide("order")} />
+          <Button testID="triage-finance" label={starred("finance", "Finance")} onPress={() => triage.decide("finance")} />
+          <Button testID="triage-bill" label={starred("bill", "Bill...")} onPress={() => row.set("bill")} />
           <If when={triage.canUnsubscribe(props.conversation)}>
             <Button testID="triage-unsubscribe" label="Unsubscribe + Noise" onPress={() => triage.unsubscribe()} />
           </If>
@@ -451,6 +457,19 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
       </If>
     </View>
   );
+}
+
+const DECISION_NAMES: Record<string, string> = {
+  reply: "Reply", noise: "Noise", digest: "Digest", know: "Know", order: "Orders", finance: "Finance",
+  act: "Act", bill: "Bill", watch: "Watch", travel: "Travel",
+};
+
+/** "Suggested: Noise · 94% · 14 of 15 from this sender went unread or to Noise". */
+export function suggestionLine(s: Suggestion): string {
+  const name = DECISION_NAMES[s.decision] ?? s.decision;
+  if (s.by === "claude") return ["Claude suggests: " + name, s.reason].filter((p) => p !== "").join(" · ");
+  const sure = s.confidence === null ? "" : `${Math.round(s.confidence * 100)}%`;
+  return ["Suggested: " + name, sure, s.reason].filter((p) => p !== "").join(" · ");
 }
 
 /** An invitation still to answer: it comes first, and Reply steps back. */
@@ -563,6 +582,33 @@ function ClientsSection() {
       </View>
       <If when={invalid()}>
         <Text class={TEXT_CLASH}>That is not a domain or an email address.</Text>
+      </If>
+      <If when={triage.clientSuggestions().length > 0}>
+        <View testID="triage-client-suggestions" class="gap-1 pb-2">
+          <Text class={TEXT.section}>Suggested from your history</Text>
+          <Each of={triage.clientSuggestions()} key={(c: ClientSuggestion) => c.key}>
+            {(c: () => ClientSuggestion) => (
+              <View testID={`triage-client-suggestion-${c().key}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
+                <Text class={cx(TEXT.body, "flex-1")}>
+                  {`${c().key} · you replied in ${c().replied} of ${c().threads} conversations`}
+                </Text>
+                <Button
+                  testID={`triage-client-accept-${c().key}`}
+                  size="small"
+                  label="Add"
+                  onPress={() => void triage.addClient(c().key)}
+                />
+                <Button
+                  testID={`triage-client-dismiss-${c().key}`}
+                  size="small"
+                  variant="ghost"
+                  label="Not a client"
+                  onPress={() => triage.dismissClient(c().key)}
+                />
+              </View>
+            )}
+          </Each>
+        </View>
       </If>
       <If when={found().state === "ready" && found().clients.length === 0}>
         <Text testID="triage-clients-empty" class={TEXT.body}>No clients yet. Use Mark as client on a conversation, or add one here.</Text>
