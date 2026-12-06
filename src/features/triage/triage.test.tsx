@@ -73,12 +73,11 @@ test("triage opens with a tab per Outlook mailbox and the newest conversation in
   const { app, calls } = await start();
   expect(app.shows("id:triage-tab-contoso.com")).toBe(true);
   expect(app.shows("id:triage-tab-fabrikam.com")).toBe(true);
-  // The newest message is read in full, without marking it read.
+  // The newest message is read in full through the reader, without marking it read.
   await app.waitFor("text:The whole of message a1, well past any preview.");
   const read = calls.find((c) => c.method === "reader.open");
   expect(read?.params.accountId).toBe("m365:me@contoso.com");
-  expect(read?.params.options.allowRemoteImages).toBe(false);
-  expect(calls.some((c) => c.method === "m365.modify" || c.method === "triage.decide")).toBe(false);
+  expect(calls.filter((c) => c.method === "m365.modify" || c.method === "triage.decide").map((c) => JSON.stringify(c))).toEqual([]);
   const queues = calls.filter((c) => c.method === "triage.queue").map((c) => c.params.accountId).sort();
   expect(queues).toEqual(["m365:me@contoso.com", "m365:me@fabrikam.com"]);
 });

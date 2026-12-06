@@ -4,7 +4,7 @@
 // drawn, the invitation and the agent's findings, the body, its attachments,
 // and the action bar on the reader's lower edge (MessageReader.qml,
 // ReaderNotice.qml, ReaderBlankSlate.qml, ReaderSkeleton.qml).
-import { computed, effect, reduceMotion, Scroll, signal, Text, untracked, View, type ScrollRef } from "nsh";
+import { cleanup, computed, effect, reduceMotion, Scroll, signal, Text, untracked, View, type ScrollRef } from "nsh";
 import {
   ActionBar, ActionBarGroup, ActionBarSeparator, ActionBarSpacer, Button, Tooltip, confirmAction, EmptyPane, Icon, Kbd,
   MenuButton, MenuItem, MenuLabel, MenuSeparator,
@@ -407,7 +407,7 @@ function Footer(props: { compact: boolean }) {
 
 // ------------------------------------------------------------------ the reader
 
-function Message() {
+function Message(props: { held?: boolean } = {}) {
   const width = signal(0);
   const viewport = signal(0);
   let scroll: ScrollRef | null = null;
@@ -435,9 +435,12 @@ function Message() {
     if (reader.summary()?.isDraft === true) reader.compose("draft");
     else reader.compose(mode);
   };
-  registerCommand("reply", answer("reply"));
-  registerCommand("replyAll", answer("replyAll"));
-  registerCommand("forward", answer("forward"));
+  // Held for Triage, the message is answered from Triage's own buttons.
+  if (!props.held) {
+    registerCommand("reply", answer("reply"));
+    registerCommand("replyAll", answer("replyAll"));
+    registerCommand("forward", answer("forward"));
+  }
   registerCommand("scrollDown", () => scrollBy(1));
   registerCommand("scrollUp", () => scrollBy(-1));
 
@@ -477,7 +480,7 @@ function Message() {
         contentStyle={{ paddingHorizontal: inset(), paddingTop: inset(), paddingBottom: scaled(32) }}
       >
         <View class="gap-3">
-          <If when={reader.summary()}>
+          <If when={props.held ? null : reader.summary()}>
             {(s) => (
               <Header
                 summary={s()}
@@ -524,7 +527,83 @@ function Message() {
           </If>
         </View>
       </Scroll>
-      <Footer compact={compact()} />
+      <If when={!props.held} else={<ModeBar />}>
+        <Footer compact={compact()} />
+      </If>
+    </View>
+  );
+}
+
+/** A held message's bar: how it is shown, and nothing that acts on it. */
+function ModeBar() {
+  return (
+    <If when={reader.hasHtml() || readerPrefs.zoom() !== 1}>
+      <ActionBar label="Message view" edge="bottom" testID="held-reader-bar">
+        <ActionBarSpacer />
+        <If when={readerPrefs.zoom() !== 1}>
+          <ToolButton
+            label={zoomLabel(readerPrefs.zoom())}
+            accessibilityLabel={"Message zoom " + zoomLabel(readerPrefs.zoom()) + ". Reset to 100%"}
+            shortcut="mod-0"
+            onPress={() => readerPrefs.resetZoom()}
+          />
+        </If>
+        <If when={reader.hasHtml()}>
+          <SegmentedControl
+            testID="held-reader-mode"
+            label="How to show this message"
+            options={MODES}
+            value={readerPrefs.bodyMode()}
+            onChange={(mode) => readerPrefs.setBodyMode(mode)}
+          />
+        </If>
+      </ActionBar>
+    </If>
+  );
+}
+
+/** The reader on one message the list does not hold (Triage's conversation in
+ * front): its body, pictures under the usual rules, invitation and
+ * attachments, without the header or the list's actions, and without marking
+ * it read. Leaving hands the reader back to the list. */
+export function HeldReader(props: { accountId: string; sourceId: string }) {
+  useReader();
+  effect(() => {
+    const accountId = props.accountId;
+    const sourceId = props.sourceId;
+    untracked(() => reader.hold(accountId, sourceId));
+  });
+  cleanup(() => reader.release());
+  registerCommand("zoomIn", () => readerPrefs.zoomBy(0.1));
+  registerCommand("zoomOut", () => readerPrefs.zoomBy(-0.1));
+  registerCommand("zoomReset", () => readerPrefs.resetZoom());
+  const state = computed<"loading" | "error" | "message">(() => {
+    if (reader.summary()) return "message";
+    if (reader.error() !== "") return "error";
+    return "loading";
+  });
+  return (
+    <View testID="held-reader" class="flex-1 bg-background">
+      <If when={state() === "loading"}>
+        <View class="flex-1 p-6">
+          <ReaderSkeleton testID="held-reader-skeleton" />
+        </View>
+      </If>
+      <If when={state() === "error"}>
+        <EmptyPane
+          instant
+          testID="held-reader-error"
+          title={reader.error()}
+          description="The message may have moved, or the connection dropped."
+          icon="error"
+          tone="danger"
+          actions={<Button label="Try again" onPress={() => reader.retry()} />}
+        />
+      </If>
+      <If when={state() === "message"}>
+        <Message held />
+      </If>
+      <ImageViewer />
     </View>
   );
 }

@@ -686,9 +686,9 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   (`src/features/triage/`); Exit or Back returns. One tab per Microsoft 365
   mailbox with what waits in it; Newest or Oldest order; one conversation at a
   time: sender and subject with the decision buttons pinned above the newest
-  message, shown in full in the reader's reading mode (`reader.open`, remote
-  pictures blocked, not marked read). The next conversation's message is
-  fetched ahead.
+  message, shown by the app's own reader (`reader.hold`): the same Reader,
+  Original and Plain modes and picture rules as the mail view, the invitation
+  card and attachments, without the list's actions and without marking it read.
 - Buttons: **Noise**, **Act...** (the deadline row replaces the decision row:
   Today, Tomorrow, +2, This Week, Next Week, each with its day), **Watch**,
   **Travel**, **Skip**. **Undo** takes back the run's steps, last first.

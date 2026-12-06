@@ -4,13 +4,13 @@
 // works through each mailbox's Inbox one conversation at a time. Commands
 // are buttons. Act's deadlines replace the decision row instead of popping
 // up, and every step can be taken back with Undo.
-import { Scroll, signal, Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { app, type AccountRef } from "../../app/store";
 import { relativeTime } from "../../mail/listModel";
 import {
-  Button, cx, EmptyPane, LINE, ListSkeleton, ReaderSkeleton, scaled, SegmentedControl, Tab, Tabs, TEXT, TextView, TYPE,
+  Button, cx, EmptyPane, LINE, ListSkeleton, SegmentedControl, Tab, Tabs, TEXT,
 } from "../../ui";
-import * as Html from "../../mail/message/html";
+import { HeldReader } from "../reader";
 import { mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type Order } from "./store";
 
 export { triage } from "./store";
@@ -48,70 +48,6 @@ function Header(props: { conversation: Conversation; position: string }) {
         </Text>
       </View>
       <Text testID="triage-subject" class={TEXT.subject}>{c().subject || "(no subject)"}</Text>
-    </View>
-  );
-}
-
-// The message text, in the reader's reading mode: 15 on 24, at a readable measure.
-const BODY_CLASSES = {
-  root: "font-sans text-foreground gap-4",
-  paragraph: "text-foreground",
-  heading: "text-bright font-semibold",
-  link: "text-primary underline",
-  blockquote: "border-l-2 border-border pl-3 text-text-secondary",
-  code: "font-mono bg-muted",
-  codeBlock: "font-mono bg-muted rounded-(--radius) p-3",
-  rule: "bg-border",
-  tableGrid: "border-0",
-  tableRow: "border-0 border-t border-border first:border-t-0",
-  tableCell: "border-0 px-2 py-1",
-  tableHeaderCell: "border-0 px-2 py-1 font-semibold bg-muted",
-  listMarker: "text-text-secondary",
-};
-
-function MessageText(props: { conversation: Conversation }) {
-  const body = () => triage.body(props.conversation);
-  const plain = () => Html.plainDocument(Html.readableText(body().text), body().fromHtml);
-  const size = () => scaled(15);
-  const styles = () => {
-    const s = size();
-    const line = Math.round(s * 1.6);
-    const h = (k: number) => ({ fontSize: Math.round(s * k), lineHeight: Math.round(s * k * 1.3) });
-    return {
-      root: { fontSize: s, lineHeight: line },
-      paragraph: { fontSize: s, lineHeight: line },
-      listItem: { fontSize: s, lineHeight: line },
-      tableCell: { fontSize: s },
-      tableHeaderCell: { fontSize: s },
-      heading1: h(1.6), heading2: h(1.35), heading3: h(1.2), heading4: h(1.1), heading5: h(1), heading6: h(1),
-    };
-  };
-  return (
-    <View testID="triage-body" class="max-w-[720px]">
-      <If when={body().state === "loading"}>
-        <ReaderSkeleton testID="triage-body-loading" />
-      </If>
-      <If when={body().state === "error"}>
-        <View class="gap-2">
-          <Text class={cx(TYPE.message, "text-foreground")}>{props.conversation.snippet}</Text>
-          <View class="flex-row items-center gap-3">
-            <Text class={TEXT.caption}>The full message could not be opened.</Text>
-            <Button size="small" label="Try again" onPress={() => triage.retryBody(props.conversation)} />
-          </View>
-        </View>
-      </If>
-      <If when={body().state === "ready"}>
-        <TextView
-          testID="triage-body-text"
-          html={body().html || undefined}
-          document={body().html ? undefined : plain()}
-          selectable
-          links="report"
-          classes={BODY_CLASSES}
-          styles={styles()}
-          renderImage={() => null}
-        />
-      </If>
     </View>
   );
 }
@@ -188,9 +124,7 @@ function Body() {
           />
           <Decisions deadlines={q().deadlines} />
         </View>
-        <Scroll class="flex-1" contentClass="px-6 py-5">
-          <MessageText conversation={triage.current()!} />
-        </Scroll>
+        <HeldReader accountId={triage.accountId()} sourceId={triage.current()!.latestId} />
       </If>
     </View>
   );
