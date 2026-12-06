@@ -386,6 +386,35 @@ impl Store {
             .map_err(failed)
     }
 
+    /// Every message the store holds of one conversation, oldest first, with the folder it was
+    /// last seen in.
+    pub(crate) fn thread(
+        &self,
+        account: &str,
+        thread_id: &str,
+    ) -> Result<Vec<(String, Message)>, &'static str> {
+        let ids: Vec<(String, String)> = self
+            .conn
+            .prepare_cached(
+                "SELECT id, folder FROM messages WHERE account = ?1 AND thread_id = ?2
+                 ORDER BY date, id LIMIT 200",
+            )
+            .map_err(failed)?
+            .query_map(params![account, thread_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)?;
+        let mut found = Vec::with_capacity(ids.len());
+        for (id, folder) in ids {
+            if let Some(message) = self.message(account, &id)? {
+                found.push((folder, message));
+            }
+        }
+        Ok(found)
+    }
+
     /// Records one decision on the messages it applied to, each with its own detail (what the
     /// message was before, for undo), and answers the new rows' ids in the same order.
     pub(crate) fn record(

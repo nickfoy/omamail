@@ -603,6 +603,31 @@ pub(super) async fn replied(params: &Value) -> Result<Value, &'static str> {
     Ok(answer)
 }
 
+/// `conversation {accountId, threadId}`: the messages of a conversation the store holds (the
+/// history import and the queue keep them), oldest first: `{messages: [{id, folder, date, from,
+/// to, subject, snippet, unread}]}`. Mail newer than the last import shows only once it is queued.
+pub(super) fn conversation(params: &Value) -> Result<Value, &'static str> {
+    let map = only(params, &["accountId", "threadId"])?;
+    let account = account(&map)?;
+    let thread = map
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .ok_or(INVALID)?;
+    let messages: Vec<Value> = Store::open()?
+        .thread(account, thread)?
+        .into_iter()
+        .map(|(folder, m)| {
+            json!({
+                "id": m.id, "folder": folder, "date": m.date,
+                "from": {"name": m.from_name, "email": m.from_email},
+                "to": m.to, "subject": m.subject, "snippet": m.snippet, "unread": m.unread,
+            })
+        })
+        .collect();
+    Ok(json!({"messages": messages}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,5 +847,48 @@ mod tests {
             Err(INVALID)
         );
         assert_eq!(follow_up_change("owe", "Friday"), Err(INVALID));
+    }
+
+    #[test]
+    fn a_conversation_is_read_back_oldest_first_from_every_folder() {
+        let mut store = Store::open_at(&crate::triage::store::scratch("thread")).unwrap();
+        let account = "m365:me@example.org";
+        let message = |id: &str, date: &str| Message {
+            id: id.into(),
+            thread_id: "t1".into(),
+            date: Some(date.into()),
+            flag_status: "notFlagged".into(),
+            ..Message::default()
+        };
+        store
+            .put_messages(
+                account,
+                "inbox",
+                &[message("new", "2026-12-05T10:00:00.000Z")],
+            )
+            .unwrap();
+        store
+            .put_messages(
+                account,
+                "sent",
+                &[message("mine", "2026-12-04T10:00:00.000Z")],
+            )
+            .unwrap();
+        store
+            .put_messages(
+                account,
+                "inbox",
+                &[Message {
+                    thread_id: "t2".into(),
+                    ..message("other", "2026-12-03T10:00:00.000Z")
+                }],
+            )
+            .unwrap();
+        let thread = store.thread(account, "t1").unwrap();
+        let seen: Vec<_> = thread
+            .iter()
+            .map(|(f, m)| (f.as_str(), m.id.as_str()))
+            .collect();
+        assert_eq!(seen, [("sent", "mine"), ("inbox", "new")]);
     }
 }

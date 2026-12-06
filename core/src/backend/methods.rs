@@ -214,6 +214,7 @@ pub const ALL: &[&str] = &[
     "triage.decide",
     "triage.undo",
     "triage.replied",
+    "triage.conversation",
 ];
 
 pub fn available() -> Vec<&'static str> {

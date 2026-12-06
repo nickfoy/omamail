@@ -37,6 +37,24 @@ export interface Conversation {
   unread: boolean;
 }
 
+/** A message of a conversation, as the triage store holds it. */
+export interface ThreadMessage {
+  id: string;
+  /** Where it was last seen: inbox, sent, archive or trash. */
+  folder: string;
+  date: string | null;
+  from: Person;
+  subject: string;
+  snippet: string;
+  unread: boolean;
+}
+
+export interface Thread {
+  state: "loading" | "ready" | "error";
+  /** Every message but the newest, oldest first. */
+  earlier: ThreadMessage[];
+}
+
 export interface Deadline {
   id: string;
   label: string;
@@ -80,6 +98,10 @@ const queues = signal<Record<string, Queue>>({});
 const accountIdSignal = signal("");
 const orderSignal = signal<Order>("newest");
 const undoSignal = signal<Step[]>([]);
+/** Conversations' earlier messages, by mailbox and conversation, as they are asked for. */
+const threadsSignal = signal<Record<string, Thread>>({});
+/** An earlier message shown in place of the newest, by mailbox and conversation. */
+const viewingSignal = signal<{ key: string; id: string } | null>(null);
 /** Replies being written, by mailbox and conversation: kept while the run lasts. */
 const draftsSignal = signal<Record<string, string>>({});
 interface Pending {
@@ -242,6 +264,24 @@ export const triage = {
     );
   },
 
+  /** The earlier messages of a conversation, read from the store the first time they are asked for. */
+  earlier(conversation: Conversation): Thread {
+    const accountId = accountIdSignal();
+    const key = draftKey(accountId, conversation);
+    const found = threadsSignal()[key];
+    if (!found) untracked(() => void loadThread(accountId, conversation));
+    return found ?? { state: "loading", earlier: [] };
+  },
+  /** The message the reader shows for a conversation: the newest, or an earlier one chosen. */
+  shown(conversation: Conversation): string {
+    const viewing = viewingSignal();
+    return viewing && viewing.key === draftKey(accountIdSignal(), conversation) ? viewing.id : conversation.latestId;
+  },
+  show(conversation: Conversation, id: string) {
+    const key = draftKey(untracked(() => accountIdSignal()), conversation);
+    viewingSignal.set(id === conversation.latestId ? null : { key, id });
+  },
+
   /** The reply being written to the conversation in front. */
   draft(conversation: Conversation): string {
     return draftsSignal()[draftKey(accountIdSignal(), conversation)] ?? "";
@@ -322,6 +362,20 @@ export const triage = {
 
 function draftKey(accountId: string, conversation: Conversation): string {
   return `${accountId}\n${conversation.threadId}`;
+}
+
+async function loadThread(accountId: string, conversation: Conversation) {
+  const key = draftKey(accountId, conversation);
+  threadsSignal.set({ ...untracked(() => threadsSignal()), [key]: { state: "loading", earlier: [] } });
+  try {
+    const answer = await call<{ messages: ThreadMessage[] }>("triage.conversation", {
+      accountId, threadId: conversation.threadId,
+    });
+    const earlier = (answer.messages ?? []).filter((m) => m.id !== conversation.latestId);
+    threadsSignal.set({ ...untracked(() => threadsSignal()), [key]: { state: "ready", earlier } });
+  } catch {
+    threadsSignal.set({ ...untracked(() => threadsSignal()), [key]: { state: "error", earlier: [] } });
+  }
 }
 
 function settle(sendId: string) {

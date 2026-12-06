@@ -63,6 +63,12 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: { snapshot: { accountId: params.accountId, revision: 2, entries: [{ id: params.sendId, state: "cancelled" }] }, id: params.sendId } };
           case "outbox.snapshot":
             return { result: { accountId: params.accountId, entries: [] } };
+          case "triage.conversation":
+            return { result: { messages: params.threadId === "t1" ? [
+              { id: "e1", folder: "inbox", date: "2026-12-01T10:00:00.000Z", from: { name: "Sender 1", email: "s1@example.com" }, subject: "Subject 1", snippet: "First ask", unread: false },
+              { id: "e2", folder: "sent", date: "2026-12-02T10:00:00.000Z", from: { name: "", email: "me@contoso.com" }, subject: "Re: Subject 1", snippet: "My answer", unread: false },
+              { id: "a1", folder: "inbox", date: new Date().toISOString(), from: { name: "Sender 1", email: "s1@example.com" }, subject: "Subject 1", snippet: "Snippet 1", unread: true },
+            ] : [] } };
           case "triage.replied":
             return { result: { succeededIds: params.ids, failedIds: [], decisionIds: [20], sentId: "sent-1", followUp: params.followUp ? "set" : "none", error: null } };
           case "triage.undo":
@@ -224,4 +230,17 @@ test("triage Undo takes a queued reply back and nothing is filed", async () => {
   await app.waitUntil(() => calls.some((c) => c.method === "outbox.undo"));
   await app.waitFor("text:Subject 1");
   expect(calls.some((c) => c.method === "triage.replied")).toBe(false);
+});
+
+test("triage shows a conversation's earlier messages and opens one in the reader", async () => {
+  const { app, calls } = await start();
+  await app.waitFor("text:Show 2 earlier messages");
+  await app.press("id:triage-earlier-toggle");
+  await app.waitFor("text:My answer");
+  expect(app.shows("text:You")).toBe(true);
+  await app.press("id:triage-earlier-e1");
+  await app.waitFor("text:The whole of message e1, well past any preview.");
+  await app.press("id:triage-newest");
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  expect(calls.filter((c) => c.method === "reader.open").some((c) => c.params.id === "e1")).toBe(true);
 });

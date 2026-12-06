@@ -5,16 +5,16 @@
 // are buttons. Act's deadlines and the Reply editor replace the decision row
 // instead of popping up, and every step can be taken back with Undo (a reply
 // only while the outbox still holds it).
-import { effect, signal, Text, untracked, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { app, type AccountRef } from "../../app/store";
 import { relativeTime } from "../../mail/listModel";
 import {
-  Button, cx, EmptyPane, LINE, ListSkeleton, SegmentedControl, Tab, Tabs, TEXT, TextEditor,
+  Button, cx, EmptyPane, LINE, ListRow, ListSkeleton, SegmentedControl, Tab, Tabs, TEXT, TextEditor,
 } from "../../ui";
 import { inlineReplyAddresses, type InlineReplyMode } from "../compose/store";
 import { HeldReader, reader } from "../reader";
 import {
-  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type Order,
+  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type Order, type ThreadMessage,
 } from "./store";
 
 export { triage } from "./store";
@@ -53,6 +53,64 @@ function Header(props: { conversation: Conversation; position: string }) {
       </View>
       <Text testID="triage-subject" class={TEXT.subject}>{c().subject || "(no subject)"}</Text>
     </View>
+  );
+}
+
+function who(message: ThreadMessage): string {
+  if (message.folder === "sent") return "You";
+  return message.from?.name?.trim() || message.from?.email?.trim() || "Unknown sender";
+}
+
+/** The conversation's earlier messages, folded under the subject: one opens in
+ * the reader in place of the newest. */
+function Earlier(props: { conversation: Conversation }) {
+  const open = signal(false);
+  effect(() => {
+    props.conversation.threadId;
+    untracked(() => open.set(false));
+  });
+  const thread = () => triage.earlier(props.conversation);
+  const count = () => thread().earlier.length;
+  const shown = () => triage.shown(props.conversation);
+  return (
+    <If when={thread().state === "ready" && count() > 0}>
+      <View testID="triage-earlier" class="gap-1">
+        <View class="flex-row items-center gap-2">
+          <Button
+            testID="triage-earlier-toggle"
+            variant="ghost"
+            size="small"
+            label={`${open() ? "Hide" : "Show"} ${count() === 1 ? "1 earlier message" : `${count()} earlier messages`}`}
+            onPress={() => open.set(!open())}
+          />
+          <If when={shown() !== props.conversation.latestId}>
+            <Button
+              testID="triage-newest"
+              variant="ghost"
+              size="small"
+              label="Back to the newest message"
+              onPress={() => triage.show(props.conversation, props.conversation.latestId)}
+            />
+          </If>
+        </View>
+        <If when={open()}>
+          <Scroll class="max-h-[240px]">
+            <Each of={thread().earlier} key={(m: ThreadMessage) => m.id}>
+              {(m: () => ThreadMessage) => (
+                <ListRow
+                  testID={`triage-earlier-${m().id}`}
+                  overline={who(m())}
+                  time={relativeTime(m().date ? new Date(m().date!) : null, new Date())}
+                  title={m().snippet || m().subject || "(no text)"}
+                  selected={shown() === m().id}
+                  onPress={() => triage.show(props.conversation, m().id)}
+                />
+              )}
+            </Each>
+          </Scroll>
+        </If>
+      </View>
+    </If>
   );
 }
 
@@ -182,7 +240,16 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
     <View>
       <If when={row() === "decide"}>
         <View testID="triage-decisions" class="flex-row flex-wrap items-center gap-2">
-          <Button testID="triage-reply-open" variant="primary" label="Reply..." onPress={() => row.set("reply")} />
+          <Button
+            testID="triage-reply-open"
+            variant="primary"
+            label="Reply..."
+            onPress={() => {
+              // A reply answers the newest message, so that is the one shown.
+              triage.show(props.conversation, props.conversation.latestId);
+              row.set("reply");
+            }}
+          />
           <Button testID="triage-act" label="Act..." onPress={() => row.set("act")} />
           <Button testID="triage-noise" label="Noise" onPress={() => triage.decide("noise")} />
           <Button testID="triage-digest" label="Digest" onPress={() => triage.decide("digest")} />
@@ -250,9 +317,10 @@ function Body() {
             conversation={triage.current()!}
             position={`${total()} waiting${q().complete ? "" : " (newest 1,000 of this Inbox)"}`}
           />
+          <Earlier conversation={triage.current()!} />
           <Decisions conversation={triage.current()!} deadlines={q().deadlines} />
         </View>
-        <HeldReader accountId={triage.accountId()} sourceId={triage.current()!.latestId} />
+        <HeldReader accountId={triage.accountId()} sourceId={triage.shown(triage.current()!)} />
       </If>
     </View>
   );

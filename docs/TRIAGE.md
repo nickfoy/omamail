@@ -708,6 +708,11 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   message, shown by the app's own reader (`reader.hold`): the same Reader,
   Original and Plain modes and picture rules as the mail view, the invitation
   card and attachments, without the list's actions and without marking it read.
+- **Earlier messages**: under the subject, "Show N earlier messages" lists the
+  conversation's other messages the triage store holds (Inbox, Sent and Archive,
+  from the history import and the queue), oldest first, "You" for your own.
+  Choosing one opens it in the reader; "Back to the newest message" returns.
+  Reply always answers the newest. `triage.conversation {accountId, threadId}`.
 - Buttons: **Noise**, **Digest** (archived like Noise; the decision is kept for
   the Daily Digest, which is built in phase 4), **Know** (marked read and
   filed under `Know`; the decision waits for the Hermes link to save it to
@@ -793,6 +798,11 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-05: Added Travel and Orders & Receipts (grouped by order, archived on
   arrival). Trips live in TripIt; travel mail must reach TripIt and stays in the
   Inbox until its trip is completed, then is archived.
+- 2026-12-06: For the rest of phase 2: the local triage store may be upgraded
+  (schema version 2) for sender rules and the Screener; sender rules apply
+  automatically when the queue loads, with a count and Undo; TLDRs and reply
+  suggestions are written by Claude (the `claude` CLI on this machine);
+  *Unsubscribe + Noise forever* uses web unsubscribe only, never an email.
 - 2026-12-06: Archived mail keeps one **kind** category (`Finance`, `Orders`,
   `Know`, `Travel`); state categories and flags are still always removed.
   Added **Finance** (statements: filed, nothing to do) and **Bill** (Act and
