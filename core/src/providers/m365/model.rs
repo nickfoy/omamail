@@ -192,7 +192,7 @@ impl Query {
 }
 
 /// What a listing and a header read ask Graph for: the properties `row` shows, and no body.
-pub(super) const ROW_SELECT: &str = "id,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,flag,isDraft,bodyPreview";
+pub(super) const ROW_SELECT: &str = "id,conversationId,parentFolderId,internetMessageId,subject,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,flag,isDraft,bodyPreview";
 
 const HEADER_MAX: usize = 998;
 const NAME_MAX: usize = 256;
@@ -391,10 +391,17 @@ pub(super) fn full(
     resource
 }
 
+/// The message's Graph conversation, spelled like a message id, so every message of one
+/// conversation carries the same `threadId`. A message without a conversation id Omamail can carry
+/// is its own thread, as every message was before.
+fn thread(message: &Value) -> Option<String> {
+    ids::encode(message["conversationId"].as_str()?).ok()
+}
+
 fn resource(message: &Value, roles: &Roles, id: String, payload: Value) -> Value {
     let date = instant(&message["receivedDateTime"]).or_else(|| instant(&message["sentDateTime"]));
     json!({
-        "id":id,"threadId":id,"labelIds":labels(message, roles),
+        "threadId":thread(message).unwrap_or_else(|| id.clone()),"id":id,"labelIds":labels(message, roles),
         "internalDate":date.map(|date| date.timestamp_millis().to_string()).unwrap_or_default(),
         "sizeEstimate":0,"snippet":snippet(&message["bodyPreview"]),"payload":payload,
     })

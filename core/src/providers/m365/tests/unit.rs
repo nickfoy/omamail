@@ -199,6 +199,46 @@ fn a_row_is_a_gmail_resource_whose_labels_come_from_the_folder_and_the_flags() {
 }
 
 #[test]
+fn messages_of_one_graph_conversation_share_a_thread_id() {
+    let conversation = "AAQkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgAQAOV2sAMPXJBBhjzX6hbz1Ns=";
+    let first = model::row(
+        &graph_message(json!({"id": gid(1), "conversationId": conversation})),
+        &roles(),
+    )
+    .unwrap();
+    let second = model::row(
+        &graph_message(json!({"id": gid(2), "conversationId": conversation})),
+        &roles(),
+    )
+    .unwrap();
+    let other = model::row(
+        &graph_message(json!({"id": gid(3), "conversationId": "AAQkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgAQAAAAAAAAAAAAAAAAAAAAAAA="})),
+        &roles(),
+    )
+    .unwrap();
+    assert_eq!(first["threadId"], second["threadId"]);
+    assert_ne!(first["threadId"], other["threadId"]);
+    assert_ne!(first["threadId"], first["id"]);
+    // The thread id has the message ids' one spelling, so it is safe wherever an id is.
+    assert!(
+        first["threadId"]
+            .as_str()
+            .unwrap()
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+    );
+    // Without a conversation id Omamail can carry, a message is its own thread, as before.
+    for missing in [json!(null), json!("a b"), json!(42)] {
+        let row = model::row(
+            &graph_message(json!({"id": gid(4), "conversationId": missing})),
+            &roles(),
+        )
+        .unwrap();
+        assert_eq!(row["threadId"], json!(oid(4)), "{missing}");
+    }
+}
+
+#[test]
 fn nothing_a_stranger_writes_can_start_a_header_or_a_recipient() {
     let named = |name: &str, address: &str| {
         let party = json!({"emailAddress": {"name": name, "address": address}});
