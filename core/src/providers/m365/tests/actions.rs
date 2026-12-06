@@ -779,3 +779,109 @@ async fn a_refused_token_waits_for_a_slow_refresh_no_longer_than_the_batch() {
     );
     assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn categories_and_a_follow_up_with_its_due_date_are_one_patch_per_message() {
+    isolated!();
+    let world = World::new().await;
+    inbox(&world, 3);
+    let ok = answer(&[oid(1), oid(2)], &[], None);
+    let change = json!({
+        "ids": [oid(1), oid(2)],
+        "categories": ["Act", "Act", "Client"],
+        "followUp": {"status": "flagged", "due": "2099-01-09T17:00:00+00:00"},
+    });
+    assert_eq!(world.call("m365.modify", change).await.unwrap(), ok);
+    let sent = writes(&world);
+    assert_eq!(sent.len(), 2);
+    for (method, _, body) in &sent {
+        assert_eq!(method, "PATCH");
+        // Repeated names are sent once; the list replaces what the message had.
+        assert_eq!(body["categories"], json!(["Act", "Client"]));
+        assert_eq!(body["flag"]["flagStatus"], "flagged");
+        assert_eq!(
+            body["flag"]["dueDateTime"],
+            json!({"dateTime": "2099-01-09T17:00:00", "timeZone": "UTC"})
+        );
+        // Graph wants a start no later than the due date.
+        assert!(
+            body["flag"]["startDateTime"]["dateTime"].as_str().unwrap() <= "2099-01-09T17:00:00"
+        );
+        assert!(body.get("isRead").is_none());
+    }
+    // Clearing: no categories and no flag, together with archiving (the naked archive).
+    let naked = json!({
+        "ids": [oid(3)],
+        "removeLabelIds": ["INBOX"],
+        "categories": [],
+        "followUp": {"status": "notFlagged"},
+    });
+    assert_eq!(
+        world.call("m365.modify", naked).await.unwrap(),
+        answer(&[oid(3)], &[], None)
+    );
+    let sent = writes(&world);
+    let (patch, moved) = (&sent[2], &sent[3]);
+    assert_eq!(
+        (patch.0.as_str(), patch.2.clone()),
+        (
+            "PATCH",
+            json!({"categories": [], "flag": {"flagStatus": "notFlagged"}})
+        )
+    );
+    assert_eq!(moved.0, "POST");
+}
+
+#[tokio::test]
+async fn a_category_or_follow_up_graph_cannot_take_is_refused_before_any_request() {
+    isolated!();
+    let world = World::new().await;
+    inbox(&world, 1);
+    for change in [
+        // The same flag twice.
+        json!({"ids": [oid(1)], "addLabelIds": ["STARRED"], "followUp": {"status": "notFlagged"}}),
+        // A due date only goes with a flag, and must be a real time.
+        json!({"ids": [oid(1)], "followUp": {"status": "complete", "due": "2099-01-09T17:00:00Z"}}),
+        json!({"ids": [oid(1)], "followUp": {"status": "flagged", "due": "Friday"}}),
+        json!({"ids": [oid(1)], "followUp": {"status": "later"}}),
+        json!({"ids": [oid(1)], "followUp": {"status": "flagged", "reminder": true}}),
+        // Names are text a person could type.
+        json!({"ids": [oid(1)], "categories": ["Act\nNow"]}),
+        json!({"ids": [oid(1)], "categories": [" "]}),
+        json!({"ids": [oid(1)], "categories": "Act"}),
+        json!({"ids": [oid(1)], "categories": vec!["x"; 33]}),
+        // Nothing to do at all.
+        json!({"ids": [oid(1)]}),
+    ] {
+        assert_eq!(
+            world.call("m365.modify", change.clone()).await,
+            Err("invalid_params"),
+            "{change}"
+        );
+    }
+    assert!(world.fake.graph().is_empty());
+}
+
+#[test]
+fn a_follow_up_due_in_the_past_starts_at_its_due_date() {
+    use chrono::TimeZone as _;
+    let now = chrono::Utc.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap();
+    let due = chrono::Utc.with_ymd_and_hms(2026, 12, 1, 17, 0, 0).unwrap();
+    let body =
+        super::super::mailbox::flag_body(super::super::actions::FollowUp::Flagged(Some(due)), now);
+    assert_eq!(body["startDateTime"]["dateTime"], "2026-12-01T17:00:00");
+    let later = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 12, 17, 0, 0)
+        .unwrap();
+    let body = super::super::mailbox::flag_body(
+        super::super::actions::FollowUp::Flagged(Some(later)),
+        now,
+    );
+    assert_eq!(
+        (
+            body["startDateTime"]["dateTime"].clone(),
+            body["dueDateTime"]["dateTime"].clone()
+        ),
+        (json!("2026-12-05T12:00:00"), json!("2026-12-12T17:00:00"))
+    );
+}

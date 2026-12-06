@@ -6,6 +6,11 @@
 //! `failedIds` with `invalid_params` and nothing is sent. A message gets its property update (one
 //! `PATCH` for read state and flag together) before its move, and is moved only if the update worked.
 //!
+//! `m365.modify` also takes `categories` (the message's Outlook category names, replacing what it
+//! had; `[]` clears them) and `followUp` (`{"status":"flagged","due":"<RFC 3339>"}`, `flagged`
+//! without a due date, `complete` or `notFlagged`). Both go in the same `PATCH`. A follow-up and
+//! `STARRED` in one change is `invalid_params`: they are the same flag.
+//!
 //! The answer `{succeededIds, failedIds, error}` names every requested id once, in request order.
 //! `failedIds` means "not confirmed", never "not applied": an unknown outcome is not retried and the
 //! next listing is the truth. Mutations are never cancelled, so a batch always answers for every id:
@@ -15,6 +20,7 @@
 //! say) a message whose update ran but whose move could not begin in time fails with `m365_timeout`
 //! too, its update applied: only a message whose whole change was made is reported as done.
 
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
@@ -31,11 +37,72 @@ const LATE: &str = "m365_timeout";
 pub(super) const ARCHIVE_REFUSAL: &str = "No Archive folder was found in this mailbox";
 
 /// What a request does to each message.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Plan {
     pub read: Option<bool>,
     pub flag: Option<bool>,
     pub to: Option<Role>,
+    /// The category names the message is left with.
+    pub categories: Option<Vec<String>>,
+    /// A follow-up flag with its due date; it replaces `flag`.
+    pub follow_up: Option<FollowUp>,
+}
+
+/// The follow-up flag a message is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FollowUp {
+    Flagged(Option<DateTime<Utc>>),
+    Complete,
+    NotFlagged,
+}
+
+/// Outlook keeps a few dozen categories on a message; a longer list is not a request we make.
+const CATEGORIES_MAX: usize = 32;
+const CATEGORY_MAX: usize = 255;
+
+fn categories(value: Option<&Value>) -> Result<Option<Vec<String>>, &'static str> {
+    let list = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(list)) if list.len() <= CATEGORIES_MAX => list,
+        Some(_) => return Err(INVALID),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for value in list {
+        let name = value
+            .as_str()
+            .filter(|name| {
+                !name.trim().is_empty()
+                    && name.len() <= CATEGORY_MAX
+                    && !name.chars().any(char::is_control)
+            })
+            .ok_or(INVALID)?;
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(Some(names))
+}
+
+fn follow_up(value: Option<&Value>) -> Result<Option<FollowUp>, &'static str> {
+    let map = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => params::object(value, &["status", "due"])?,
+    };
+    let due = match map.get("due") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(due)) if due.len() <= 64 => Some(
+            DateTime::parse_from_rfc3339(due)
+                .map_err(|_| INVALID)?
+                .with_timezone(&Utc),
+        ),
+        Some(_) => return Err(INVALID),
+    };
+    match (params::text(map, "status")?, due) {
+        ("flagged", due) => Ok(Some(FollowUp::Flagged(due))),
+        ("complete", None) => Ok(Some(FollowUp::Complete)),
+        ("notFlagged", None) => Ok(Some(FollowUp::NotFlagged)),
+        _ => Err(INVALID),
+    }
 }
 
 /// The plan a label change asks for, and whether it names a label with no meaning here. An empty
@@ -79,12 +146,32 @@ pub(super) async fn run(method: &str, request: &Value) -> Result<Value, &'static
         "m365.modify" => {
             let map = params::object(
                 request,
-                &["accountId", "ids", "addLabelIds", "removeLabelIds"],
+                &[
+                    "accountId",
+                    "ids",
+                    "addLabelIds",
+                    "removeLabelIds",
+                    "categories",
+                    "followUp",
+                ],
             )?;
-            let (plan, unsupported) = plan(
-                &params::labels(map, "addLabelIds")?,
-                &params::labels(map, "removeLabelIds")?,
-            )?;
+            let add = params::labels(map, "addLabelIds")?;
+            let remove = params::labels(map, "removeLabelIds")?;
+            let categories = categories(map.get("categories"))?;
+            let follow_up = follow_up(map.get("followUp"))?;
+            let (mut plan, unsupported) = if add.is_empty() && remove.is_empty() {
+                if categories.is_none() && follow_up.is_none() {
+                    return Err(INVALID);
+                }
+                (Plan::default(), false)
+            } else {
+                plan(&add, &remove)?
+            };
+            if follow_up.is_some() && plan.flag.is_some() {
+                return Err(INVALID);
+            }
+            plan.categories = categories;
+            plan.follow_up = follow_up;
             (
                 params::account(map)?,
                 params::message_ids(map, MAX_IDS)?,
@@ -129,6 +216,7 @@ pub(super) async fn run(method: &str, request: &Value) -> Result<Value, &'static
         // The mailbox has nowhere to put them: nothing is sent, every id says so.
         return Ok(reply(&ids, &vec![Err(NO_FOLDER); ids.len()]));
     }
+    let plan = &plan;
     let outcomes: Vec<_> = futures_util::stream::iter(ids.clone())
         .map(move |id| async move { change(graph, &id, plan, last_start).await })
         .buffered(4)
@@ -141,7 +229,7 @@ pub(super) async fn run(method: &str, request: &Value) -> Result<Value, &'static
 async fn change(
     graph: &Graph,
     id: &str,
-    plan: Plan,
+    plan: &Plan,
     last_start: Instant,
 ) -> Result<(), &'static str> {
     let graph_id = ids::decode(id)?;
@@ -152,9 +240,17 @@ async fn change(
             Err(LATE)
         }
     };
-    if plan.read.is_some() || plan.flag.is_some() {
+    let flag = match (plan.follow_up, plan.flag) {
+        (Some(follow_up), _) => Some(follow_up),
+        (None, Some(true)) => Some(FollowUp::Flagged(None)),
+        (None, Some(false)) => Some(FollowUp::NotFlagged),
+        (None, None) => None,
+    };
+    if plan.read.is_some() || flag.is_some() || plan.categories.is_some() {
         in_time()?;
-        graph.update(&graph_id, plan.read, plan.flag).await?;
+        graph
+            .update(&graph_id, plan.read, flag, plan.categories.as_deref())
+            .await?;
     }
     if let Some(role) = plan.to {
         in_time()?;
