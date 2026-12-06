@@ -784,7 +784,17 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
   Outlook.com and similar). *Rules & clients* lists the clients with Remove and
   a field to add a domain or address by hand. `triage.client {sender | key,
   client}`, `triage.clients {}`; one list for all mailboxes.
-- Not yet: AI reply suggestions, voice, Delegate, TLDR, Screener.
+- **Screener**: once a mailbox's past mail is imported, a conversation whose
+  newest sender is new (no mail from them outside the Inbox in any mailbox,
+  never written to, no sender rule, not a client) is flagged `screen`. While a
+  mailbox has any, *New senders (N)* comes before the queue, one row each with
+  **Yes** (rule `screened_in`; the conversation stays in the queue), **Client**
+  (the same, plus the client list), **Digest** and **No** (rule `digest` or
+  `noise` for the address, and their queued conversations here are filed now,
+  each with Undo). **Later** leaves them in the queue for this run. Unlike the
+  design's *No*, there is no unsubscribe from the Screener row: the list
+  headers are only known once a message is open.
+- Not yet: AI reply suggestions, voice, Delegate, TLDR.
 
 ### Privacy
 

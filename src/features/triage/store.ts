@@ -56,6 +56,8 @@ export interface Conversation {
   oldest?: string;
   /** The newest sender is on the client list. */
   client?: boolean;
+  /** The newest sender is new: never corresponded with, no rule. */
+  screen?: boolean;
 }
 
 /** A message of a conversation, as the triage store holds it. */
@@ -139,6 +141,9 @@ const orderSignal = signal<Order>("priority");
 const undoSignal = signal<Step[]>([]);
 /** What each mailbox's sender rules filed on this run. */
 const ruleRunsSignal = signal<Record<string, RuleRun>>({});
+/** Mailboxes whose new senders were left for later on this run. */
+const screenLaterSignal = signal<Record<string, true>>({});
+export type ScreenAnswer = "yes" | "client" | "digest" | "no";
 const clientsSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; clients: { key: string; name: string }[] }>({ state: "idle", clients: [] });
 const rulesSignal = signal<{ state: "idle" | "loading" | "ready" | "error"; rules: SenderRule[] }>({ state: "idle", rules: [] });
 /** Conversations' earlier messages, by mailbox and conversation, as they are asked for. */
@@ -266,6 +271,19 @@ function covers(key: string, email: string | undefined): boolean {
   return sender !== "" && (sender === key || sender.slice(sender.lastIndexOf("@") + 1) === key);
 }
 
+/** Every queued conversation from a sender is no longer a new sender's, in every mailbox. */
+function screened(email: string) {
+  const all = untracked(() => queues());
+  const next: Record<string, Queue> = {};
+  for (const [accountId, q] of Object.entries(all)) {
+    next[accountId] = {
+      ...q,
+      conversations: q.conversations.map((c) => (covers(email, c.from?.email) ? { ...c, screen: false } : c)),
+    };
+  }
+  queues.set(next);
+}
+
 /** Marks every queued conversation from a client list entry's senders, in every mailbox. */
 function markQueued(key: string, client: boolean) {
   const all = untracked(() => queues());
@@ -287,6 +305,45 @@ async function loadRules() {
   } catch {
     rulesSignal.set({ ...untracked(() => rulesSignal()), state: "error" });
   }
+}
+
+/** Applies a decision to one queued conversation: it leaves the queue at once,
+ * and comes back if Outlook refuses the change. */
+function decideOn(
+  accountId: string, conversation: Conversation, decision: Decision, due?: string, rule?: Promise<Step["rule"]>,
+): Step {
+  const q = untracked(() => queueOf(accountId));
+  const at = Math.max(0, q.conversations.findIndex((c) => c.threadId === conversation.threadId));
+  const request = call<{ decisionIds: number[]; failedIds: string[]; error?: string | null }>("triage.decide", {
+    accountId, threadId: conversation.threadId, ids: conversation.ids, decision, ...(due ? { due } : {}),
+  });
+  const step: Step = {
+    accountId, conversation, at, kind: decision,
+    decisionIds: request.then((r) => r.decisionIds ?? [], () => []),
+  };
+  batch(() => {
+    patch(accountId, { conversations: remove(q.conversations, conversation.threadId) });
+    undoSignal.set([...untracked(() => undoSignal()), step]);
+  });
+  void request.then(
+    (answer) => {
+      const failed = answer.failedIds?.length ?? 0;
+      if (failed === 0) return;
+      const whole = failed === conversation.ids.length;
+      if (whole) putBack(step);
+      toast({
+        kind: "error",
+        title: whole ? "That decision did not reach Outlook" : `${failed} of ${conversation.ids.length} messages were not changed`,
+        description: `"${conversation.subject || "(no subject)"}"${answer.error ? ` · ${answer.error}` : ""}`,
+      });
+    },
+    (error) => {
+      putBack(step);
+      toast({ kind: "error", title: "That decision did not reach Outlook", description: message(error) });
+    },
+  );
+  void rule?.then((set) => { step.rule = set; });
+  return step;
 }
 
 function remove(list: Conversation[], threadId: string): Conversation[] {
@@ -354,36 +411,7 @@ export const triage = {
     const conversation = q.conversations[q.at];
     if (!conversation || Date.now() < quietUntil) return null;
     quietUntil = Date.now() + QUIET_MS;
-    const request = call<{ decisionIds: number[]; failedIds: string[]; error?: string | null }>("triage.decide", {
-      accountId, threadId: conversation.threadId, ids: conversation.ids, decision, ...(due ? { due } : {}),
-    });
-    const step: Step = {
-      accountId, conversation, at: q.at, kind: decision,
-      decisionIds: request.then((r) => r.decisionIds ?? [], () => []),
-    };
-    batch(() => {
-      patch(accountId, { conversations: remove(q.conversations, conversation.threadId) });
-      undoSignal.set([...untracked(() => undoSignal()), step]);
-    });
-    void request.then(
-      (answer) => {
-        const failed = answer.failedIds?.length ?? 0;
-        if (failed === 0) return;
-        const whole = failed === conversation.ids.length;
-        if (whole) putBack(step);
-        toast({
-          kind: "error",
-          title: whole ? "That decision did not reach Outlook" : `${failed} of ${conversation.ids.length} messages were not changed`,
-          description: `"${conversation.subject || "(no subject)"}"${answer.error ? ` · ${answer.error}` : ""}`,
-        });
-      },
-      (error) => {
-        putBack(step);
-        toast({ kind: "error", title: "That decision did not reach Outlook", description: message(error) });
-      },
-    );
-    void rule?.then((set) => { step.rule = set; });
-    return step;
+    return decideOn(accountId, conversation, decision, due, rule);
   },
 
   /** What the sender rules filed in a mailbox on this run. */
@@ -506,6 +534,42 @@ export const triage = {
       toast({ kind: "error", title: "The client list was not changed", description: message(error) });
     }
     await loadClients();
+  },
+
+  /** The new senders waiting to be screened in a mailbox, unless left for later. */
+  screening(accountId: string): Conversation[] {
+    if (screenLaterSignal()[accountId]) return [];
+    return queueOf(accountId).conversations.filter((c) => c.screen === true);
+  },
+  /** Leaves this mailbox's new senders for later: they join the queue as they are. */
+  screenLater(accountId: string) {
+    screenLaterSignal.set({ ...untracked(() => screenLaterSignal()), [accountId]: true });
+  },
+  /**
+   * The Screener's answer for a new sender. Yes lets them in; Client does too
+   * and adds them to the client list; Digest and No file their conversations
+   * here now and set the rule for the rest of their mail.
+   */
+  screen(conversation: Conversation, answer: ScreenAnswer) {
+    const accountId = untracked(() => accountIdSignal());
+    const email = (conversation.from?.email ?? "").trim().toLowerCase();
+    if (email === "") return;
+    const rule = answer === "digest" ? "digest" : answer === "no" ? "noise" : "screened_in";
+    const saved = call<{ prior: string | null }>("triage.rule", { pattern: email, rule }).then(
+      (reply) => ({ pattern: email, prior: reply.prior ?? null }),
+      (error) => {
+        toast({ kind: "error", title: "The Screener's answer was not saved", description: message(error) });
+        return undefined;
+      },
+    );
+    if (answer === "yes" || answer === "client") {
+      screened(email);
+      if (answer === "client") void triage.markClient(conversation, true);
+      void saved.then(() => { if (untracked(() => rulesSignal()).state !== "idle") void loadRules(); });
+      return;
+    }
+    const theirs = untracked(() => queueOf(accountId)).conversations.filter((c) => covers(email, c.from?.email));
+    theirs.forEach((c, i) => decideOn(accountId, c, answer === "digest" ? "digest" : "noise", undefined, i === 0 ? saved : undefined));
   },
 
   /** Every sender rule, read the first time they are asked for. */

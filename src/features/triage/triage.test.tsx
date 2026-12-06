@@ -24,7 +24,7 @@ function conversation(n: number, ids: string[]) {
   };
 }
 
-type Options = { delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean };
+type Options = { delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean };
 
 function backend(calls: { method: string; params: any }[], options: Options = {}) {
   return {
@@ -37,7 +37,7 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
           case "triage.queue": {
             const list = params.accountId === "m365:me@contoso.com"
               ? [{ ...conversation(1, ["a1", "a2"]), client: params.order === "priority", oldest: new Date(Date.now() - 26 * 3_600_000).toISOString() },
-                conversation(2, ["b1"]), conversation(3, ["c1"])]
+                conversation(2, ["b1"]), { ...conversation(3, ["c1"]), screen: options.screen === true }]
               : [];
             const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
               ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
@@ -356,4 +356,38 @@ test("triage lists the clients, adds one by hand and removes one", async () => {
   await settle();
   const changes = calls.filter((c) => c.method === "triage.client").map((c) => c.params);
   expect(changes).toEqual([{ key: "globex.example", client: true }, { key: "acme.example", client: false }]);
+});
+
+async function screening() {
+  const calls: { method: string; params: any }[] = [];
+  const app = await open("../../../App.tsx", { modules: backend(calls, { screen: true }), width: 1280, height: 820, platform: "linux" });
+  await app.waitFor("id:sidebar-triage");
+  await app.press("id:sidebar-triage");
+  await app.waitFor("text:New senders (1)");
+  return { app, calls };
+}
+
+test("triage screens a new sender first: No files their mail as Noise for good", async () => {
+  const { app, calls } = await screening();
+  expect(app.shows("id:triage-decisions")).toBe(false);
+  await app.press("id:triage-screen-no-t3");
+  await app.waitFor("id:triage-decisions");
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "s3@example.com", rule: "noise" });
+  expect(calls.find((c) => c.method === "triage.decide")?.params).toMatchObject({ threadId: "t3", decision: "noise" });
+  expect(app.shows("text:Subject 1")).toBe(true);
+});
+
+test("triage Screener Yes lets the sender in, and Later leaves them in the queue", async () => {
+  const { app, calls } = await screening();
+  await app.press("id:triage-screen-yes-t3");
+  await app.waitFor("id:triage-decisions");
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "s3@example.com", rule: "screened_in" });
+  expect(calls.some((c) => c.method === "triage.decide")).toBe(false);
+});
+
+test("triage Screener Later shows the queue with the new sender still in it", async () => {
+  const { app, calls } = await screening();
+  await app.press("id:triage-screen-later");
+  await app.waitFor("id:triage-decisions");
+  expect(calls.some((c) => c.method === "triage.rule")).toBe(false);
 });

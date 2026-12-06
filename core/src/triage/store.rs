@@ -506,6 +506,40 @@ impl Store {
         Ok(prior)
     }
 
+    /// Everyone you have corresponded with, in any mailbox, in lower case: who sent mail now out
+    /// of the Inbox (archived, deleted, or your own sent mail), and who you wrote to.
+    pub(crate) fn known_senders(&self) -> Result<std::collections::HashSet<String>, &'static str> {
+        let mut known = std::collections::HashSet::new();
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT lower(from_email) FROM messages WHERE folder != 'inbox' AND from_email != ''
+                 UNION
+                 SELECT DISTINCT lower(j.value) FROM messages, json_each(messages.to_emails) AS j
+                 WHERE folder = 'sent'
+                 UNION
+                 SELECT DISTINCT lower(j.value) FROM messages, json_each(messages.cc_emails) AS j
+                 WHERE folder = 'sent'",
+            )
+            .map_err(failed)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        known.extend(rows);
+        Ok(known)
+    }
+
+    /// Whether a mailbox's past mail has been read, so a sender not in it is new.
+    pub(crate) fn history_done(&self, account: &str) -> Result<bool, &'static str> {
+        Ok(["sent", "archive"].iter().all(|folder| {
+            self.progress(account, folder)
+                .ok()
+                .flatten()
+                .is_some_and(|p| p.done)
+        }))
+    }
+
     /// The client list: `(domain or address, name)`, a domain meaning everyone there.
     pub(crate) fn clients(&self) -> Result<Vec<(String, String)>, &'static str> {
         self.conn
@@ -690,6 +724,34 @@ mod tests {
         );
         assert!(store.set_client("acme.example", false).unwrap());
         assert!(store.clients().unwrap().is_empty());
+    }
+
+    #[test]
+    fn known_senders_are_who_wrote_mail_now_filed_and_who_you_wrote_to() {
+        let mut store = Store::open_at(&scratch("known")).unwrap();
+        let account = "m365:me@example.org";
+        let from = |id: &str, who: &str| Message {
+            from_email: who.into(),
+            ..message(id, "s")
+        };
+        store
+            .put_messages(account, "inbox", &[from("1", "new@x.org")])
+            .unwrap();
+        store
+            .put_messages(account, "archive", &[from("2", "Old@X.org")])
+            .unwrap();
+        let mut sent = from("3", "me@example.org");
+        sent.to = vec!["Ann@Y.org".into()];
+        sent.cc = vec!["bob@y.org".into()];
+        store.put_messages(account, "sent", &[sent]).unwrap();
+        let known = store.known_senders().unwrap();
+        let mut list: Vec<_> = known.into_iter().collect();
+        list.sort();
+        assert_eq!(
+            list,
+            ["ann@y.org", "bob@y.org", "me@example.org", "old@x.org"]
+        );
+        assert!(!store.history_done(account).unwrap());
     }
 
     #[test]

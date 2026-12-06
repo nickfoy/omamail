@@ -411,8 +411,44 @@ const RULES: { value: Rule; label: string }[] = [
   { value: "order", label: "Orders" },
 ];
 
+const OTHER_RULES: Record<string, string> = {
+  screened_in: "Let in", screened_out: "Kept out", act: "Act", never_automate: "Never automate",
+};
+
 function ruleLabel(rule: string): string {
-  return RULES.find((r) => r.value === rule)?.label ?? rule;
+  return RULES.find((r) => r.value === rule)?.label ?? OTHER_RULES[rule] ?? rule;
+}
+
+/** New senders, before the queue: let each in, or file their mail for good. */
+function Screener(props: { accountId: string; waiting: Conversation[] }) {
+  return (
+    <Scroll testID="triage-screener" class="flex-1">
+      <View class="px-6 py-4 gap-3">
+        <View class="flex-row items-center gap-3">
+          <Text class={cx(TEXT.title, "flex-1")}>{`New senders (${props.waiting.length})`}</Text>
+          <Button testID="triage-screen-later" variant="ghost" label="Later" onPress={() => triage.screenLater(props.accountId)} />
+        </View>
+        <Text class={TEXT.caption}>
+          You have never had mail from these senders or written to them. Yes lets them into the queue; Client also adds
+          them to the client list; Digest and No file their mail now and from now on.
+        </Text>
+        <Each of={props.waiting} key={(c: Conversation) => c.threadId}>
+          {(c: () => Conversation) => (
+            <View testID={`triage-screen-${c().threadId}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
+              <View class="flex-1 gap-1">
+                <Text class={TEXT.captionStrong}>{sender(c())}</Text>
+                <Text class={TEXT.body}>{c().subject || "(no subject)"}</Text>
+              </View>
+              <Button testID={`triage-screen-yes-${c().threadId}`} label="Yes" onPress={() => triage.screen(c(), "yes")} />
+              <Button testID={`triage-screen-client-${c().threadId}`} label="Client" onPress={() => triage.screen(c(), "client")} />
+              <Button testID={`triage-screen-digest-${c().threadId}`} label="Digest" onPress={() => triage.screen(c(), "digest")} />
+              <Button testID={`triage-screen-no-${c().threadId}`} label="No" onPress={() => triage.screen(c(), "no")} />
+            </View>
+          )}
+        </Each>
+      </View>
+    </Scroll>
+  );
 }
 
 /** What the sender rules filed in this mailbox, with a way to take it all back. */
@@ -566,7 +602,10 @@ function Body() {
           description="Every conversation in this Inbox has a decision."
         />
       </If>
-      <If when={q().state === "ready" && total() > 0 && triage.current() !== null}>
+      <If when={q().state === "ready" && triage.screening(triage.accountId()).length > 0}>
+        <Screener accountId={triage.accountId()} waiting={triage.screening(triage.accountId())} />
+      </If>
+      <If when={q().state === "ready" && total() > 0 && triage.current() !== null && triage.screening(triage.accountId()).length === 0}>
         <View class={cx("px-6 pt-4 pb-3 gap-3 border-b", LINE.divider)}>
           <Header
             conversation={triage.current()!}

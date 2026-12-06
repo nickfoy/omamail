@@ -30,6 +30,10 @@
 //!   first, then the rest newest first. `client {sender | key, client}` adds or removes a list
 //!   entry (a sender's domain, or their address at a public mail domain); `clients {}` lists them.
 //!
+//! - Screener: once a mailbox's past mail is imported, a conversation whose newest sender is new
+//!   (never corresponded with in any mailbox, no sender rule, not a client) carries `screen: true`.
+//!   Letting a sender in is the rule `screened_in`.
+//!
 //! Skip is not a decision: the screen moves on and nothing is recorded.
 //!
 //! Only Microsoft 365 accounts for now.
@@ -209,6 +213,12 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
     let store = Store::open()?;
     let rules = store.rules()?;
     let clients = store.clients()?;
+    // Until the mailbox's past mail is read, nobody can be told apart as new.
+    let known = if store.history_done(account)? {
+        Some(store.known_senders()?)
+    } else {
+        None
+    };
     let (mut list, ruled): (Vec<Value>, Vec<Value>) = conversations(&summaries, oldest_first)
         .into_iter()
         .map(|mut c| {
@@ -216,7 +226,14 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
             if let Some(rule) = rule_for(&rules, &sender).filter(|r| FILING.contains(r)) {
                 c["rule"] = json!(rule);
             }
-            c["client"] = json!(client_of(&clients, &sender).is_some());
+            let client = client_of(&clients, &sender).is_some();
+            c["client"] = json!(client);
+            c["screen"] = json!(
+                !client
+                    && known
+                        .as_ref()
+                        .is_some_and(|known| new_sender(known, &rules, account, &sender))
+            );
             c
         })
         .partition(|c| c["rule"].is_null());
@@ -734,6 +751,24 @@ pub(super) fn client_of<'a>(clients: &'a [(String, String)], sender: &str) -> Op
         .map(|(key, _)| key.as_str())
 }
 
+/// A sender to screen: never corresponded with, no rule of any kind, and not this mailbox.
+pub(super) fn new_sender(
+    known: &std::collections::HashSet<String>,
+    rules: &[(String, String)],
+    account: &str,
+    sender: &str,
+) -> bool {
+    let sender = sender.trim().to_lowercase();
+    let own = account
+        .strip_prefix("m365:")
+        .unwrap_or(account)
+        .to_lowercase();
+    !sender.is_empty()
+        && sender != own
+        && !known.contains(&sender)
+        && rule_for(rules, &sender).is_none()
+}
+
 /// Priority order: client conversations first, the one waiting longest first; then the rest,
 /// newest first, as they came.
 pub(super) fn prioritize(list: &mut [Value]) {
@@ -1158,5 +1193,17 @@ mod tests {
             .map(|c| c["threadId"].as_str().unwrap())
             .collect();
         assert_eq!(order, ["client-long", "client-recent", "new", "old"]);
+    }
+
+    #[test]
+    fn a_new_sender_is_one_never_corresponded_with_and_without_a_rule() {
+        let known: std::collections::HashSet<String> = ["ann@y.org".to_owned()].into();
+        let rules = vec![("@shop.example".to_owned(), "screened_in".to_owned())];
+        let account = "m365:me@example.org";
+        assert!(new_sender(&known, &rules, account, "New@Z.org"));
+        assert!(!new_sender(&known, &rules, account, "ANN@y.org"));
+        assert!(!new_sender(&known, &rules, account, "orders@shop.example"));
+        assert!(!new_sender(&known, &rules, account, "me@example.org"));
+        assert!(!new_sender(&known, &rules, account, ""));
     }
 }
