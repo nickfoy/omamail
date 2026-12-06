@@ -340,10 +340,11 @@ function readConfig(): Record<string, unknown> {
 }
 
 function writeConfig(change: Record<string, unknown>) {
+  // Settings that cannot be written are tried again next time.
   try {
-    Backend.writeConfig(CONFIG, JSON.stringify({ ...readConfig(), ...change }));
+    void Promise.resolve(Backend.writeConfig(CONFIG, JSON.stringify({ ...readConfig(), ...change }))).catch(() => undefined);
   } catch {
-    // Settings that cannot be written are asked again next time.
+    // As above.
   }
 }
 

@@ -170,6 +170,10 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
       "Backend.os": () => "linux",
       "Backend.readConfig": (name: string) => (name === "analytics.json" ? "false" : null),
       "Backend.writeConfig": (name: string, text: string) => {
+        // The backend's allowlist (core/src/platform/app_config.rs): any other name is refused.
+        if (!["credentials.json", "window.json", "calendars.json", "analytics.json", "triage.json"].includes(name)) {
+          throw new Error("config_name_refused");
+        }
         calls.push({ method: "Backend.writeConfig", params: { name, text } });
       },
     },
