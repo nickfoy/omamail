@@ -365,8 +365,10 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
     });
   });
   const suggestion = () => triage.suggested(props.conversation);
-  // The suggested decision's button carries a star; the others are unchanged.
-  const starred = (decision: string, label: string) => (suggestion()?.decision === decision ? `${label} ★` : label);
+  // The suggested decision's button is the highlighted one. With no suggestion
+  // Reply is; an open invitation keeps the highlight on Accept.
+  const lead = (decision: string) =>
+    !invitationOpen(props.conversation) && (suggestion()?.decision ?? "reply") === decision ? "primary" : "default";
   const act = (due: string) => {
     const decision = row() === "bill" ? "bill" : "act";
     row.set("decide");
@@ -397,24 +399,24 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
           </If>
           <Button
             testID="triage-reply-open"
-            variant={invitationOpen(props.conversation) ? "default" : "primary"}
-            label={starred("reply", "Reply...")}
+            variant={lead("reply")}
+            label="Reply..."
             onPress={() => {
               // A reply answers the newest message, so that is the one shown.
               triage.show(props.conversation, props.conversation.latestId);
               row.set("reply");
             }}
           />
-          <Button testID="triage-act" label={starred("act", "Act...")} onPress={() => row.set("act")} />
-          <Button testID="triage-done" label={starred("done", "Done")} onPress={() => triage.decide("done")} />
-          <Button testID="triage-noise" label={starred("noise", "Noise")} onPress={() => triage.decide("noise")} />
-          <Button testID="triage-digest" label={starred("digest", "Digest")} onPress={() => triage.decide("digest")} />
-          <Button testID="triage-know" label={starred("know", "Know")} onPress={() => triage.decide("know")} />
-          <Button testID="triage-watch" label={starred("watch", "Watch")} onPress={() => triage.decide("watch")} />
-          <Button testID="triage-travel" label={starred("travel", "Travel")} onPress={() => triage.decide("travel")} />
-          <Button testID="triage-order" label={starred("order", "Orders")} onPress={() => triage.decide("order")} />
-          <Button testID="triage-finance" label={starred("finance", "Finance")} onPress={() => triage.decide("finance")} />
-          <Button testID="triage-bill" label={starred("bill", "Bill...")} onPress={() => row.set("bill")} />
+          <Button testID="triage-act" variant={lead("act")} label="Act..." onPress={() => row.set("act")} />
+          <Button testID="triage-done" variant={lead("done")} label="Done" onPress={() => triage.decide("done")} />
+          <Button testID="triage-noise" variant={lead("noise")} label="Noise" onPress={() => triage.decide("noise")} />
+          <Button testID="triage-digest" variant={lead("digest")} label="Digest" onPress={() => triage.decide("digest")} />
+          <Button testID="triage-know" variant={lead("know")} label="Know" onPress={() => triage.decide("know")} />
+          <Button testID="triage-watch" variant={lead("watch")} label="Watch" onPress={() => triage.decide("watch")} />
+          <Button testID="triage-travel" variant={lead("travel")} label="Travel" onPress={() => triage.decide("travel")} />
+          <Button testID="triage-order" variant={lead("order")} label="Orders" onPress={() => triage.decide("order")} />
+          <Button testID="triage-finance" variant={lead("finance")} label="Finance" onPress={() => triage.decide("finance")} />
+          <Button testID="triage-bill" variant={lead("bill")} label="Bill..." onPress={() => row.set("bill")} />
           <If when={triage.canUnsubscribe(props.conversation)}>
             <Button testID="triage-unsubscribe" label="Unsubscribe + Noise" onPress={() => triage.unsubscribe()} />
           </If>

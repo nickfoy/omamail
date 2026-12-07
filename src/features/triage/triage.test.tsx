@@ -515,20 +515,32 @@ test("triage shows no TLDR when Claude is not available", async () => {
   expect(calls.some((c) => c.method === "agent.jobStart")).toBe(false);
 });
 
-test("triage stars the suggested decision with its measured confidence and reason, and keeps it with yours", async () => {
+// The highlighted (primary) decision is the one whose fill differs from the plain buttons'.
+const fill = (app: any, id: string) => app.viewStyle(`id:${id}`)?.backgroundColor;
+
+test("triage highlights the suggested decision instead of Reply, with its confidence and reason, and keeps it with yours", async () => {
   const { app, calls } = await start({ suggest: 0.94 });
   await app.waitFor("text:Suggested: Noise · 94% · 14 of 15 from this sender went unread or to Noise");
-  expect(app.shows("text:Noise ★")).toBe(true);
+  expect(app.shows("text:Noise ★")).toBe(false);
+  expect(fill(app, "triage-noise")).not.toBe(fill(app, "triage-reply-open"));
+  expect(fill(app, "triage-reply-open")).toBe(fill(app, "triage-done"));
   await app.press("id:triage-noise");
   await app.waitFor("text:Subject 2");
   expect(calls.find((c) => c.method === "triage.decide")?.params).toMatchObject({ decision: "noise", suggested: "noise", confidence: 0.94 });
 });
 
+test("with no suggestion, Reply is the highlighted decision", async () => {
+  const { app } = await start();
+  await app.waitFor("id:triage-reply-open");
+  await app.waitUntil(() => !!fill(app, "triage-reply-open"));
+  expect(fill(app, "triage-reply-open")).not.toBe(fill(app, "triage-noise"));
+});
+
 test("triage shows Claude's suggestion when learning is unsure", async () => {
   const { app } = await start({ suggest: 0.3, ai: true });
   await app.waitFor("text:Claude suggests: Finance · A statement with nothing to do");
-  expect(app.shows("text:Finance ★")).toBe(true);
-  expect(app.shows("text:Noise ★")).toBe(false);
+  expect(fill(app, "triage-finance")).not.toBe(fill(app, "triage-noise"));
+  expect(fill(app, "triage-noise")).toBe(fill(app, "triage-reply-open"));
 });
 
 test("triage proposes client domains from history, and Not a client is remembered", async () => {
