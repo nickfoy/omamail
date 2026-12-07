@@ -196,6 +196,17 @@ CREATE TABLE trips (
     PRIMARY KEY (account, thread_id)
 );
 "#,
+    r#"
+CREATE TABLE verdicts (
+    account     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    decision    TEXT NOT NULL,
+    probability REAL NOT NULL,
+    basis       TEXT NOT NULL,
+    read_at     TEXT NOT NULL,
+    PRIMARY KEY (account, message_id)
+);
+"#,
 ];
 
 /// One message's header copy, as the history import writes it.
@@ -736,6 +747,65 @@ impl Store {
             .map_err(failed)?;
         known.extend(rows);
         Ok(known)
+    }
+
+    /// OpenAI's saved verdicts on a mailbox's messages, read against `basis` (the model, its
+    /// guide and your rules): `(message_id, decision, probability)`.
+    pub(crate) fn verdicts(
+        &self,
+        account: &str,
+        basis: &str,
+    ) -> Result<Vec<(String, String, f64)>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT message_id, decision, probability FROM verdicts
+                 WHERE account = ?1 AND basis = ?2",
+            )
+            .map_err(failed)?
+            .query_map(params![account, basis], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
+
+    /// Keeps OpenAI's verdicts, so a restart does not pay to read the Inbox again. Verdicts read
+    /// against another basis, or more than 60 days ago, are dropped: nothing uses them.
+    pub(crate) fn save_verdicts(
+        &mut self,
+        account: &str,
+        basis: &str,
+        verdicts: &[(String, String, f64)],
+    ) -> Result<(), &'static str> {
+        let at = now();
+        let stale = (chrono::Utc::now() - chrono::Duration::days(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let tx = self.conn.transaction().map_err(failed)?;
+        tx.execute(
+            "DELETE FROM verdicts WHERE basis <> ?1 OR read_at < ?2",
+            params![basis, stale],
+        )
+        .map_err(failed)?;
+        for (message, decision, probability) in verdicts {
+            tx.execute(
+                "INSERT INTO verdicts (account, message_id, decision, probability, basis, read_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (account, message_id) DO UPDATE SET decision = excluded.decision,
+                   probability = excluded.probability, basis = excluded.basis,
+                   read_at = excluded.read_at",
+                params![account, message, decision, probability, basis, at],
+            )
+            .map_err(failed)?;
+        }
+        tx.commit().map_err(failed)
+    }
+
+    /// Forgets every saved verdict, so the Inbox is read again; answers how many there were.
+    pub(crate) fn forget_verdicts(&self) -> Result<usize, &'static str> {
+        self.conn
+            .execute("DELETE FROM verdicts", [])
+            .map_err(failed)
     }
 
     /// Everyone you have written to (To or Cc of your sent mail), lowercased.
@@ -1638,6 +1708,65 @@ mod tests {
         };
         store.set_setting(&setting).unwrap();
         assert_eq!(store.settings().unwrap(), [setting]);
+    }
+
+    #[test]
+    fn a_version_three_store_takes_openai_verdicts_kept_per_basis_until_forgotten() {
+        let path = scratch("v3-verdicts");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for step in &SCHEMA[..3] {
+                conn.execute_batch(step).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute(
+                "INSERT INTO sender_rules (pattern, rule, created_at) VALUES ('a@x.org', 'digest', 'then')",
+                [],
+            )
+            .unwrap();
+        }
+        let mut store = Store::open_at(&path).unwrap();
+        assert_eq!(store.version().unwrap(), SCHEMA.len());
+        assert_eq!(store.rules().unwrap().len(), 1);
+        assert!(path.with_file_name("triage.sqlite3.v3-backup").exists());
+
+        let read = |m: &str, d: &str, p: f64| (m.to_owned(), d.to_owned(), p);
+        store
+            .save_verdicts(
+                "a",
+                "b1",
+                &[read("m1", "noise", 0.99), read("m2", "order", 0.8)],
+            )
+            .unwrap();
+        store
+            .save_verdicts("b", "b1", &[read("m1", "reply", 0.7)])
+            .unwrap();
+        let mut a = store.verdicts("a", "b1").unwrap();
+        a.sort_by(|x, y| x.0.cmp(&y.0));
+        assert_eq!(a, [read("m1", "noise", 0.99), read("m2", "order", 0.8)]);
+        // Read again, the newer verdict wins.
+        store
+            .save_verdicts("a", "b1", &[read("m2", "travel", 0.6)])
+            .unwrap();
+        assert!(
+            store
+                .verdicts("a", "b1")
+                .unwrap()
+                .contains(&read("m2", "travel", 0.6))
+        );
+        // Verdicts read against other rules are not used, and go when new ones are kept.
+        assert!(store.verdicts("a", "b2").unwrap().is_empty());
+        store
+            .save_verdicts("a", "b2", &[read("m3", "done", 0.9)])
+            .unwrap();
+        assert!(store.verdicts("a", "b1").unwrap().is_empty());
+        assert!(store.verdicts("b", "b1").unwrap().is_empty());
+        assert_eq!(
+            store.verdicts("a", "b2").unwrap(),
+            [read("m3", "done", 0.9)]
+        );
+        assert_eq!(store.forget_verdicts().unwrap(), 1);
+        assert!(store.verdicts("a", "b2").unwrap().is_empty());
     }
 
     #[test]

@@ -307,6 +307,8 @@ pub(super) fn build(
     } else {
         None
     };
+    // Verdicts saved before a restart are read in before anyone is told they are being read.
+    super::classify::recall(&store, account);
     let reading_on = super::classify::configured();
     let written_to = store.written_to()?;
     let (mut list, ruled): (Vec<Value>, Vec<Value>) = conversations(summaries, oldest_first)

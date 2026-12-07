@@ -580,8 +580,11 @@ the Decisions API (`POST /v1/decisions`, `gpt-6-luna`):
   and `triage.rebands` brings verdicts in without moving the one in front.
 - The runner reads new mail before it piles or files; opening Triage starts
   reading behind the queue.
-- Verdicts are kept in memory only (a restart reads the Inbox again, about
-  $0.0001 a message), so no schema change was needed.
+- Verdicts are saved in the store (schema v4, `verdicts`), with a fingerprint
+  of the model, its guide and your rules: a restart reads only new mail, and
+  changed rules make the old verdicts unused. Verdicts for other rules or
+  older than 60 days are dropped when new ones are saved; *Save rules* forgets
+  them all.
 - The key is checked with one small request, then kept in the system keyring
   (`CredentialKind::OpenAiKey`); only the backend reads it.
 - Without a key, or when OpenAI fails, learning suggests alone, as before, and
@@ -1014,6 +1017,9 @@ what makes piles and automation useful within days rather than weeks.
   one whose subject plainly names an order, shipment, receipt, trip or
   statement teaches Orders, Travel or Finance (about 280 of 7,335 here), and
   such a message is never put in the Noise pile.
+- 2026-12-07: OpenAI's verdicts are saved in the triage store (schema v4), so
+  a restart does not read the whole Inbox again. The suggested decision's
+  button is highlighted instead of starred.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
   by the AI for the end of the day.
 

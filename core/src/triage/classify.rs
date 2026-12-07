@@ -158,6 +158,8 @@ struct State {
     key: Option<Option<Zeroizing<String>>>,
     error: Option<String>,
     classified: u64,
+    /// Mailboxes whose saved verdicts are in `done`.
+    recalled: HashSet<String>,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -196,6 +198,33 @@ async fn key() -> Option<Zeroizing<String>> {
 /// Whether a key is known to be set; false until the store has been read once.
 pub(super) fn configured() -> bool {
     matches!(state().key, Some(Some(_)))
+}
+
+/// What a verdict was read against: the model, its guide and the owner's rules. A verdict saved
+/// against anything else is not used.
+pub(super) fn basis(rules: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("{MODEL}\0{GUIDE}\0{rules}").as_bytes());
+    format!("{digest:x}")[..16].to_owned()
+}
+
+/// Brings a mailbox's saved verdicts into memory, once, so a restart does not read the Inbox again.
+pub(super) fn recall(store: &super::store::Store, account: &str) {
+    if state().recalled.contains(account) {
+        return;
+    }
+    let Ok(saved) = store.verdicts(account, &basis(&rules())) else {
+        return;
+    };
+    let mut s = state();
+    if s.recalled.insert(account.to_owned()) {
+        for (message, decision, probability) in saved {
+            s.done.entry(id(account, &message)).or_insert(Classified {
+                decision,
+                probability,
+            });
+        }
+    }
 }
 
 /// What the classifier said of a message, if it has been read.
@@ -352,6 +381,9 @@ async fn ask(http: &reqwest::Client, key: &str, body: &Value) -> Result<Classifi
 /// Classifies the conversations not read yet, a few at a time; answers how many were.
 pub(super) async fn ensure(account: &str, conversations: &[Value]) -> usize {
     let Some(key) = key().await else { return 0 };
+    if let Ok(store) = super::store::Store::open() {
+        recall(&store, account);
+    }
     let todo: Vec<Value> = {
         let mut s = state();
         let todo: Vec<Value> = conversations
@@ -375,6 +407,7 @@ pub(super) async fn ensure(account: &str, conversations: &[Value]) -> usize {
     }
     let Ok(http) = client() else { return 0 };
     let rules = rules();
+    let read_against = basis(&rules);
     // The store is read before the requests go: each carries its sender's story.
     let stories: HashMap<String, String> = match super::store::Store::open() {
         Ok(store) => {
@@ -414,6 +447,24 @@ pub(super) async fn ensure(account: &str, conversations: &[Value]) -> usize {
         .buffer_unordered(CONCURRENCY)
         .collect()
         .await;
+    let kept: Vec<(String, String, f64)> = results
+        .iter()
+        .filter_map(|(m, r)| {
+            r.as_ref()
+                .ok()
+                .map(|c| (m.clone(), c.decision.clone(), c.probability))
+        })
+        .collect();
+    // Rules changed while this pass was out: its verdicts are neither shown nor kept.
+    let current = basis(&self::rules()) == read_against;
+    // Saved so a restart does not pay to read them again; a store that cannot be written only
+    // costs that.
+    if current
+        && !kept.is_empty()
+        && let Ok(mut store) = super::store::Store::open()
+    {
+        let _ = store.save_verdicts(account, &read_against, &kept);
+    }
     let mut s = state();
     let mut read = 0;
     let mut failed = None;
@@ -422,7 +473,9 @@ pub(super) async fn ensure(account: &str, conversations: &[Value]) -> usize {
         s.running.remove(&at);
         match result {
             Ok(classified) => {
-                s.done.insert(at, classified);
+                if current {
+                    s.done.insert(at, classified);
+                }
                 s.classified += 1;
                 read += 1;
             }
@@ -495,9 +548,14 @@ pub(super) fn reread(params: &Value) -> Result<Value, &'static str> {
     if !params.is_null() && !params.as_object().is_some_and(serde_json::Map::is_empty) {
         return Err(INVALID);
     }
+    // The saved ones go too: otherwise the next start would bring them back.
+    if let Ok(store) = super::store::Store::open() {
+        store.forget_verdicts()?;
+    }
     let mut s = state();
     let forgotten = s.done.len();
     s.done.clear();
+    s.recalled.clear();
     Ok(json!({"forgotten": forgotten}))
 }
 
@@ -552,6 +610,13 @@ mod tests {
     }
 
     #[test]
+    fn a_verdict_is_saved_against_the_rules_it_was_read_with() {
+        assert_eq!(basis(DEFAULT_RULES), basis(DEFAULT_RULES));
+        assert_eq!(basis(DEFAULT_RULES).len(), 16);
+        assert_ne!(basis(DEFAULT_RULES), basis("- Newsletters are noise."));
+    }
+
+    #[test]
     fn an_answer_gives_the_chosen_decision_and_its_probability() {
         let answer = json!({"answers": [{
             "type": "choice", "name": "decision", "choice": "order", "confidence": 0.5,
@@ -595,7 +660,10 @@ mod story_tests {
             .put_messages(
                 account,
                 "archive",
-                &[mail("1", "a", "deals@shop.example"), mail("2", "b", "ann@shop.example")],
+                &[
+                    mail("1", "a", "deals@shop.example"),
+                    mail("2", "b", "ann@shop.example"),
+                ],
             )
             .unwrap();
         store
