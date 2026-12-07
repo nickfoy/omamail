@@ -4,7 +4,7 @@
 // would have done, the Digest, and Orders & Receipts.
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { relativeTime } from "../../mail/listModel";
-import { Button, confirmAction, cx, Input, LINE, ListSkeleton, Switch, TEXT, TYPE } from "../../ui";
+import { Button, confirmAction, cx, Input, LINE, ListSkeleton, Switch, TEXT, Textarea, TYPE } from "../../ui";
 import { reader } from "../reader";
 import {
   orderSections, pretriage, replayAt, STATUS_WORDS,
@@ -233,6 +233,7 @@ export function Classifier() {
         <If when={!!status().error}>
           <Text testID="triage-classifier-error" class={cx(TYPE.sm, TEXT.danger)}>{status().error ?? ""}</Text>
         </If>
+        <ClassifierRules />
       </If>
       <If when={status().state === "ready" && !status().configured}>
         <View class="flex-row items-center gap-3">
@@ -267,6 +268,58 @@ export function Classifier() {
       </If>
       <If when={status().state === "error"}>
         <Text class={TEXT.caption}>Whether OpenAI is set up could not be read.</Text>
+      </If>
+    </View>
+  );
+}
+
+/** Your rules for OpenAI, in your own words, sent with every conversation it reads. */
+function ClassifierRules() {
+  const text = signal(pretriage.classifierRules());
+  const saved = signal(pretriage.classifierRules());
+  const busy = signal(false);
+  const problem = signal("");
+  const done = signal(false);
+  const save = async () => {
+    busy.set(true);
+    problem.set("");
+    done.set(false);
+    const error = await pretriage.saveClassifierRules(text());
+    busy.set(false);
+    if (error) problem.set(error);
+    else {
+      saved.set(text().trim());
+      done.set(true);
+    }
+  };
+  return (
+    <View testID="triage-classifier-rules" class="gap-2 pt-2">
+      <Text class={TEXT.captionStrong}>Your rules for OpenAI</Text>
+      <Text class={TEXT.caption}>
+        Plain sentences, one per line. They go with every conversation, beside what you did with that sender before.
+        Saving reads the Inbox again with them.
+      </Text>
+      <Textarea
+        testID="triage-classifier-rules-text"
+        value={text()}
+        accessibilityLabel="Your rules for OpenAI"
+        disabled={busy()}
+        onChange={(e) => { text.set(e.value); done.set(false); }}
+      />
+      <View class="flex-row items-center gap-3">
+        <Button
+          testID="triage-classifier-rules-save"
+          variant="primary"
+          label={busy() ? "Saving…" : "Save rules"}
+          disabled={busy() || text().trim() === "" || text().trim() === saved().trim()}
+          onPress={() => void save()}
+        />
+        <If when={done()}>
+          <Text class={TEXT.caption}>Saved. OpenAI is reading the Inbox again with them.</Text>
+        </If>
+      </View>
+      <If when={problem() !== ""}>
+        <Text testID="triage-classifier-rules-problem" class={cx(TYPE.sm, TEXT.danger)}>{problem()}</Text>
       </If>
     </View>
   );

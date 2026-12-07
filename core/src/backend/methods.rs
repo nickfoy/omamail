@@ -238,6 +238,7 @@ pub const ALL: &[&str] = &[
     "triage.classifier",
     "triage.setClassifierKey",
     "triage.clearClassifierKey",
+    "triage.classifierReread",
 ];
 
 pub fn available() -> Vec<&'static str> {

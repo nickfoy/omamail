@@ -44,6 +44,7 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.classifier" => Box::pin(classify::classifier(params)).await,
         "triage.setClassifierKey" => Box::pin(classify::set_key(params)).await,
         "triage.clearClassifierKey" => Box::pin(classify::clear_key(params)).await,
+        "triage.classifierReread" => classify::reread(params),
         _ => Err("method_not_found"),
     }
 }

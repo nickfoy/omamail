@@ -738,6 +738,78 @@ impl Store {
         Ok(known)
     }
 
+    /// Everyone you have written to (To or Cc of your sent mail), lowercased.
+    pub(crate) fn written_to(&self) -> Result<std::collections::HashSet<String>, &'static str> {
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT lower(j.value) FROM messages, json_each(messages.to_emails) AS j
+                 WHERE folder = 'sent'
+                 UNION
+                 SELECT DISTINCT lower(j.value) FROM messages, json_each(messages.cc_emails) AS j
+                 WHERE folder = 'sent'",
+            )
+            .map_err(failed)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// What you have done with mail from one address, or from everyone at one domain (`@x.org`).
+    pub(crate) fn sender_story(&self, who: &str) -> Result<SenderStory, &'static str> {
+        let who = who.trim().to_lowercase();
+        // An address is matched exactly; a domain by its ending, without LIKE's wildcards.
+        let (clause, value) = match who.strip_prefix('@') {
+            Some(domain) => (
+                "substr(lower(m.from_email), -length(?1) - 1) = '@' || ?1",
+                domain.to_owned(),
+            ),
+            None => ("lower(m.from_email) = ?1", who.clone()),
+        };
+        let one = |sql: &str| -> Result<i64, &'static str> {
+            self.conn
+                .query_row(&sql.replace("{who}", clause), [&value], |row| {
+                    row.get::<_, Option<i64>>(0)
+                })
+                .map(Option::unwrap_or_default)
+                .map_err(failed)
+        };
+        let threads = one(
+            "SELECT count(DISTINCT m.thread_id) FROM messages m WHERE {who} AND m.folder != 'sent'",
+        )?;
+        let replied = one(
+            "SELECT count(DISTINCT m.thread_id) FROM messages m WHERE {who} AND m.folder != 'sent'
+             AND EXISTS (SELECT 1 FROM messages s WHERE s.account = m.account
+                         AND s.thread_id = m.thread_id AND s.folder = 'sent')",
+        )?;
+        let filed_unread = one(
+            "SELECT count(*) FROM messages m WHERE {who} AND m.folder IN ('archive', 'trash') AND m.unread = 1",
+        )?;
+        let mut decided = Vec::new();
+        let sql = "SELECT d.decision, count(DISTINCT d.thread_id) FROM decisions d
+             JOIN messages m ON m.account = d.account AND m.id = d.message_id
+             WHERE {who} AND d.source = 'you' AND d.undone_at IS NULL
+             GROUP BY d.decision ORDER BY 2 DESC, 1"
+            .replace("{who}", clause);
+        let mut statement = self.conn.prepare_cached(&sql).map_err(failed)?;
+        let rows = statement
+            .query_map([&value], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(failed)?;
+        for row in rows {
+            decided.push(row.map_err(failed)?);
+        }
+        Ok(SenderStory {
+            threads,
+            replied,
+            filed_unread,
+            decided,
+        })
+    }
+
     /// Whether a mailbox's past mail has been read, so a sender not in it is new.
     pub(crate) fn history_done(&self, account: &str) -> Result<bool, &'static str> {
         Ok(["sent", "archive"].iter().all(|folder| {
@@ -858,6 +930,17 @@ impl Store {
 
 /// One decision's pre-triage setting: piles from `pile_at`, filed without you from `auto_at` when
 /// `automatic`.
+
+/// What you have done with a sender's mail: their conversations, those you replied in, those
+/// filed without being opened, and your own decisions, by conversation, most first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SenderStory {
+    pub threads: i64,
+    pub replied: i64,
+    pub filed_unread: i64,
+    pub decided: Vec<(String, i64)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Setting {
     pub decision: String,
@@ -1555,6 +1638,68 @@ mod tests {
         };
         store.set_setting(&setting).unwrap();
         assert_eq!(store.settings().unwrap(), [setting]);
+    }
+
+    #[test]
+    fn a_senders_story_counts_their_conversations_replies_unread_filing_and_your_decisions() {
+        let mut store = Store::open_at(&scratch("story")).unwrap();
+        let account = "m365:me@example.org";
+        let mail = |id: &str, thread: &str, who: &str, unread: bool| Message {
+            thread_id: thread.into(),
+            from_email: who.into(),
+            unread,
+            ..message(id, "s")
+        };
+        store
+            .put_messages(
+                account,
+                "archive",
+                &[
+                    mail("1", "a", "Ann@Shop.example", false),
+                    mail("2", "b", "ann@shop.example", true),
+                    mail("3", "c", "deals@shop.example", true),
+                    mail("4", "d", "x@notshop.example", true),
+                ],
+            )
+            .unwrap();
+        let mut sent = mail("5", "a", "me@example.org", false);
+        sent.to = vec!["ANN@shop.example".into()];
+        store.put_messages(account, "sent", &[sent]).unwrap();
+        store
+            .record(
+                account,
+                "b",
+                "done",
+                "you",
+                &[("2".into(), serde_json::json!({}))],
+            )
+            .unwrap();
+        store
+            .record(
+                account,
+                "c",
+                "noise",
+                "implicit",
+                &[("3".into(), serde_json::json!({}))],
+            )
+            .unwrap();
+        let ann = store.sender_story("ann@shop.example").unwrap();
+        assert_eq!(
+            ann,
+            SenderStory {
+                threads: 2,
+                replied: 1,
+                filed_unread: 1,
+                decided: vec![("done".into(), 1)],
+            }
+        );
+        let shop = store.sender_story("@shop.example").unwrap();
+        assert_eq!((shop.threads, shop.filed_unread), (3, 2));
+        assert_eq!(
+            store.sender_story("nobody@else.example").unwrap(),
+            SenderStory::default()
+        );
+        assert!(store.written_to().unwrap().contains("ann@shop.example"));
     }
 
     #[test]

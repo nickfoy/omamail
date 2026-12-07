@@ -240,7 +240,8 @@
     "triage.rebands",
     "triage.classifier",
     "triage.setClassifierKey",
-    "triage.clearClassifierKey"
+    "triage.clearClassifierKey",
+    "triage.classifierReread"
   ],
   "contractCases": [
     {

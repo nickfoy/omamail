@@ -565,10 +565,17 @@ the Decisions API (`POST /v1/decisions`, `gpt-6-luna`):
 - What is sent: the sender, whether you are in To or Cc, whether the sender is a
   client, the subject and the first 2,000 characters of the text. One `choice`
   question over the 11 decisions; the answer is a decision with a probability.
+- Each request also carries what you did with that sender and with everyone at
+  their domain (conversations, replies, filed unread, your decisions), and your
+  own rules in plain sentences (Rules & automation; a starter set until you
+  write yours). Saving the rules reads the Inbox again with them.
 - Its answer is the suggestion (`by: "openai"`), and learning's stays beside it
   (`learned`): "OpenAI suggests: Orders · 93% · your history says Noise".
-- Piles follow it. Automatic filing needs learning to agree as well: nothing is
-  filed on OpenAI's word alone. A conversation not yet read waits in Needs you
+- Piles follow it, carefully, because its percentages are not measured: where
+  learning agrees it piles at the decision's threshold; where they differ, only
+  at 90% or more; and never when learning says Reply or you have written to the
+  sender. Automatic filing needs learning to agree as well: nothing is filed on
+  OpenAI's word alone. A conversation not yet read waits in Needs you
   rather than pile on learning's word; the queue says how many are being read,
   and `triage.rebands` brings verdicts in without moving the one in front.
 - The runner reads new mail before it piles or files; opening Triage starts

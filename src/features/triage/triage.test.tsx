@@ -69,7 +69,7 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
               ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
               : [];
             if (options.openai && list.length > 0) {
-              list[0] = { ...list[0], suggestion: { decision: "order", confidence: 0.93, score: 0, reason: "", by: "openai" },
+              (list as any[])[0] = { ...list[0], suggestion: { decision: "order", confidence: 0.93, score: 0, reason: "", by: "openai" },
                 learned: { decision: "noise", confidence: 0.8, score: 0.9, reason: "8 of 10 went unread" } };
             }
             const reading = list.filter((c: any) => c.reading === true).length;
@@ -140,7 +140,10 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
           case "public.unsubscribe":
             return { result: { status: 200 } };
           case "triage.classifier":
-            return { result: { configured: keyed, model: "gpt-6-luna", classified: keyed ? 12 : 0, reading: 0, error: null } };
+            return { result: { configured: keyed, model: "gpt-6-luna", classified: keyed ? 12 : 0, reading: 0, error: null,
+              defaultRules: "- GitHub notifications are noise." } };
+          case "triage.classifierReread":
+            return { result: { forgotten: 3 } };
           case "triage.setClassifierKey":
             if (params.key === "sk-refused-key-000000000") return { result: { saved: false, error: "OpenAI refused the key" } };
             keyed = true;
@@ -652,6 +655,14 @@ test("an OpenAI key is checked before it is kept, and a refused one says why", a
   await app.waitFor("text:On · gpt-6-luna · 12 read since Omamail started");
   expect(calls.filter((c) => c.method === "triage.setClassifierKey").map((c) => c.params.key))
     .toEqual(["sk-refused-key-000000000", "sk-proj-good-key-0000000"]);
+  // Your rules start from the default; saving keeps them and reads the Inbox again.
+  await app.waitFor("text:- GitHub notifications are noise.");
+  await app.type("id:triage-classifier-rules-text", "\n- Family mail is never Done.");
+  await app.press("id:triage-classifier-rules-save");
+  await app.waitFor("text:Saved. OpenAI is reading the Inbox again with them.");
+  const written = calls.filter((c) => c.method === "Backend.writeConfig").map((c) => JSON.parse(c.params.text));
+  expect(written.at(-1)?.classifierRules).toBe("- GitHub notifications are noise.\n- Family mail is never Done.");
+  expect(calls.some((c) => c.method === "triage.classifierReread")).toBe(true);
   // The key is never written to a settings file.
   expect(calls.some((c) => c.method === "Backend.writeConfig" && String(c.params.text).includes("sk-"))).toBe(false);
 });

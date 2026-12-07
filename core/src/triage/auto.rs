@@ -36,6 +36,8 @@ pub(super) const PILES: [(&str, f64, f64); 8] = [
     ("watch", 0.9, 0.7),
 ];
 const PAUSE_AFTER: i64 = 3;
+/// How sure OpenAI must be to pile a conversation your history would decide differently.
+const OPENAI_ALONE: f64 = 0.9;
 const WEEK_DAYS: i64 = 7;
 const LOWEST_AUTO: f64 = 0.8;
 const LOWEST_PILE: f64 = 0.5;
@@ -108,6 +110,17 @@ impl Bands {
         // An order, a trip or a statement is never let go as Noise, whatever the model says.
         if decision == "noise" && !c["kind"].is_null() {
             return "you";
+        }
+        // OpenAI's own percentages are not measured: a pile on its word alone needs it very sure,
+        // and never takes mail your history says to answer, or from someone you write to.
+        if suggestion["by"] == "openai" {
+            let learned = c["learned"]["decision"].as_str();
+            if learned == Some("reply") || c["correspondent"] == true {
+                return "you";
+            }
+            if learned != Some(decision) && confidence < OPENAI_ALONE.max(setting.pile_at) {
+                return "you";
+            }
         }
         let week = self.week.get(decision).copied().unwrap_or_default();
         // OpenAI files nothing on its own: learning from your own decisions must agree.
@@ -297,12 +310,23 @@ mod tests {
     #[test]
     fn openai_piles_on_its_own_but_files_automatically_only_when_learning_agrees() {
         let on = bands(true, (0, 0));
-        let mut read = conversation("order", 0.97);
-        read["suggestion"]["by"] = json!("openai");
-        read["learned"] = json!({"decision": "noise", "confidence": 0.95});
-        assert_eq!(on.band(&read, false), "pile");
-        read["learned"]["decision"] = json!("order");
-        assert_eq!(on.band(&read, false), "auto");
+        let read = |decision: &str, confidence: f64, learned: &str| {
+            let mut c = conversation(decision, confidence);
+            c["suggestion"]["by"] = json!("openai");
+            c["learned"] = json!({"decision": learned, "confidence": 0.8});
+            c
+        };
+        assert_eq!(on.band(&read("order", 0.97, "noise"), false), "pile");
+        assert_eq!(on.band(&read("order", 0.97, "order"), false), "auto");
+        // Agreeing, it piles at the usual threshold; disagreeing, only when OpenAI is very sure.
+        assert_eq!(on.band(&read("done", 0.75, "done"), false), "pile");
+        assert_eq!(on.band(&read("done", 0.75, "noise"), false), "you");
+        assert_eq!(on.band(&read("done", 0.93, "noise"), false), "pile");
+        // Never: your history says Reply, or you write to the sender.
+        assert_eq!(on.band(&read("done", 0.99, "reply"), false), "you");
+        let mut brother = read("done", 0.99, "done");
+        brother["correspondent"] = json!(true);
+        assert_eq!(on.band(&brother, false), "you");
         // Not read yet: it waits for you rather than pile on learning's word.
         let mut reading = conversation("noise", 0.99);
         reading["reading"] = json!(true);

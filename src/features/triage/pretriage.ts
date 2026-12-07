@@ -66,14 +66,19 @@ export interface ClassifierStatus {
   model: string;
   classified: number;
   error: string | null;
+  /** The rules OpenAI is given until you write your own. */
+  defaultRules: string;
 }
-const classifierSignal = signal<ClassifierStatus>({ state: "idle", configured: false, model: "", classified: 0, error: null });
+const classifierSignal = signal<ClassifierStatus>({ state: "idle", configured: false, model: "", classified: 0, error: null, defaultRules: "" });
 
 async function loadClassifier() {
   classifierSignal.set({ ...untracked(() => classifierSignal()), state: "loading" });
   try {
     const answer = await call<Omit<ClassifierStatus, "state">>("triage.classifier", {});
-    classifierSignal.set({ state: "ready", configured: answer.configured === true, model: answer.model ?? "", classified: answer.classified ?? 0, error: answer.error ?? null });
+    classifierSignal.set({
+      state: "ready", configured: answer.configured === true, model: answer.model ?? "", classified: answer.classified ?? 0,
+      error: answer.error ?? null, defaultRules: answer.defaultRules ?? "",
+    });
   } catch {
     classifierSignal.set({ ...untracked(() => classifierSignal()), state: "error" });
   }
@@ -505,6 +510,29 @@ export const pretriage = {
       const code = error instanceof Error ? error.message : "";
       return code === "classifier_key_invalid" ? "That does not look like an OpenAI API key (it starts with sk-)" : code || "The key was not saved";
     }
+  },
+  /** Your rules for OpenAI as saved, else the default. */
+  classifierRules(): string {
+    const saved = readConfig().classifierRules;
+    return typeof saved === "string" && saved.trim() !== "" ? saved : classifierSignal().defaultRules;
+  },
+  /**
+   * Saves your rules, then has OpenAI read the Inbox again with them; answers why not, if they
+   * were not saved.
+   */
+  async saveClassifierRules(rules: string): Promise<string | null> {
+    try {
+      await Promise.resolve(Backend.writeConfig(CONFIG, JSON.stringify({ ...readConfig(), classifierRules: rules.trim() })));
+    } catch (error) {
+      return error instanceof Error && error.message ? error.message : "The rules were not saved";
+    }
+    try {
+      await call("triage.classifierReread", {});
+      for (const account of triageAccounts(untracked(() => app.accounts()))) void triage.reload(account.id);
+    } catch {
+      // Saved: they apply to mail read from now on.
+    }
+    return null;
   },
   async clearClassifierKey() {
     try {

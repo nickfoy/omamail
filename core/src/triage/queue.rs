@@ -308,6 +308,7 @@ pub(super) fn build(
         None
     };
     let reading_on = super::classify::configured();
+    let written_to = store.written_to()?;
     let (mut list, ruled): (Vec<Value>, Vec<Value>) = conversations(summaries, oldest_first)
         .into_iter()
         .map(|mut c| {
@@ -328,6 +329,7 @@ pub(super) fn build(
             }
             let client = client_of(&clients, &sender).is_some();
             c["client"] = json!(client);
+            c["correspondent"] = json!(written_to.contains(&sender.to_lowercase()));
             if let Some(learned) = &learned {
                 let to = super::history::emails(&c["to"]);
                 let cc = super::history::emails(&c["cc"]);
