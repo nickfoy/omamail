@@ -284,6 +284,42 @@ pub(super) fn order_status(subject: &str, text: &str) -> &'static str {
         .unwrap_or("receipt")
 }
 
+static TRAVEL_SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(flights?|itinerary|boarding pass|check[- ]in|hotel|car rental|e-?ticket|your trip)\b",
+    )
+    .unwrap()
+});
+static RECEIPT_SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(receipt|ordered:|order (?:#|no\.?|number|confirmation|of)|your [\w.]+ order|item cancelled|tracking number)").unwrap()
+});
+static STATEMENT_SUBJECT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\be?-?statements?\b").unwrap());
+
+/// The filed kind a subject plainly names: `travel` (a flight, hotel, itinerary), `order` (a
+/// confirmation, shipment, delivery, receipt) or `finance` (a statement); `None` for anything
+/// else. History reads unread archived mail with it, so an order you never opened teaches Orders,
+/// not Noise.
+pub(super) fn kind_hint(subject: &str) -> Option<&'static str> {
+    let lower = subject.to_lowercase();
+    if TRAVEL_SUBJECT.is_match(&lower) {
+        return Some("travel");
+    }
+    // A cancelled meeting is not an order: only statuses that only orders have.
+    let status = order_status(subject, "");
+    if matches!(
+        status,
+        "ordered" | "shipped" | "out_for_delivery" | "delivered" | "refunded"
+    ) || RECEIPT_SUBJECT.is_match(&lower)
+    {
+        return Some("order");
+    }
+    if STATEMENT_SUBJECT.is_match(&lower) {
+        return Some("finance");
+    }
+    None
+}
+
 fn merchant(from_name: &str, from_email: &str) -> String {
     let name = from_name.trim().trim_matches('"').trim();
     if !name.is_empty() && !name.contains('@') {
@@ -637,6 +673,33 @@ mod tests {
             exception("We were unable to process your refund", ""),
             Some("Refund problem")
         );
+    }
+
+    #[test]
+    fn a_subject_that_plainly_names_an_order_a_trip_or_a_statement_gives_its_kind() {
+        for (subject, kind) in [
+            (
+                "Your Amazon.com order of USB-C dock has shipped",
+                Some("order"),
+            ),
+            ("Delivered: Your package", Some("order")),
+            ("Your receipt from Uber", Some("order")),
+            ("Thanks for your order #4411", Some("order")),
+            (
+                "[EXTERNAL]Ordered: 4 \"Polymaker Panchroma Matte...\"",
+                Some("order"),
+            ),
+            ("Your Amazon.com order of Widget", Some("order")),
+            ("Item cancelled successfully: \"Photo box\"", Some("order")),
+            ("Check in for your flight to Seattle", Some("travel")),
+            ("Your itinerary for DL 1234", Some("travel")),
+            ("Your November statement is ready", Some("finance")),
+            ("Canceled: Weekly sync", None),
+            ("Your weekly digest", None),
+            ("50% off everything this weekend", None),
+        ] {
+            assert_eq!(kind_hint(subject), kind, "{subject}");
+        }
     }
 
     #[test]

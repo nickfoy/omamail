@@ -969,6 +969,10 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-06: Added **Done**: archive a conversation that needs nothing (a
   thanks, an FYI) without a category; learned apart from Noise, so a person's
   thank-you never teaches that their mail is noise.
+- 2026-12-06: History no longer reads every unread archived message as Noise:
+  one whose subject plainly names an order, shipment, receipt, trip or
+  statement teaches Orders, Travel or Finance (about 280 of 7,335 here), and
+  such a message is never put in the Noise pile.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
   by the AI for the end of the day.
 

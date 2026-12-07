@@ -4,7 +4,8 @@
 //! - **What it learns from.** Every received message the store holds. Your Triage decisions count
 //!   three times as much as what history implies, and a sender rule's once: replied (you sent a
 //!   message in the conversation after it) is Reply; filed with a kind or state category is that
-//!   decision; flagged is Act; archived or deleted unread is Noise. Anything else teaches nothing.
+//!   decision; flagged is Act; archived or deleted unread is Noise, or Orders, Travel or Finance
+//!   when its subject plainly says so (`kinds::kind_hint`). Anything else teaches nothing.
 //!   Undone decisions are not read, and Skip is never one.
 //! - **The model** is a multinomial naive Bayes over the sender's address and domain, the mailbox,
 //!   whether you were in To or Cc, whether the sender is a client, and the subject's words.
@@ -75,8 +76,11 @@ pub(super) fn label(e: &Example) -> Option<(usize, f64)> {
     if e.flagged {
         return index("act").map(|i| (i, IMPLIED));
     }
+    // Filed unread: Noise, unless its subject plainly says it was an order, a trip or a
+    // statement, which are also filed unread but are not Noise.
     if (e.folder == "archive" || e.folder == "trash") && e.unread {
-        return index("noise").map(|i| (i, IMPLIED));
+        let kind = super::kinds::kind_hint(&e.subject).unwrap_or("noise");
+        return index(kind).map(|i| (i, IMPLIED));
     }
     None
 }
@@ -549,6 +553,13 @@ mod tests {
         assert_eq!(label(&e), Some((3, YOURS)));
         e.decided = Some(("invite".into(), "you".into()));
         assert_eq!(label(&e), None);
+        // An order or a trip you never opened is filed, not Noise.
+        let mut order = received("3", "ship@shop.example", "Your order has shipped");
+        order.unread = true;
+        assert_eq!(label(&order), Some((4, IMPLIED)));
+        let mut trip = received("4", "air@delta.example", "Check in for your flight");
+        trip.unread = true;
+        assert_eq!(label(&trip), Some((9, IMPLIED)));
         let mut inbox = received("2", "a@x.org", "Hi");
         inbox.folder = "inbox".into();
         inbox.unread = true;

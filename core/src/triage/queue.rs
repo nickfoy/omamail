@@ -271,6 +271,9 @@ pub(super) fn build(
             // New mail in a conversation you watch, or in a trip's, comes back to you.
             c["watched"] = json!(watched.contains(&thread));
             c["trip"] = json!(trips.contains(&thread));
+            c["kind"] = json!(super::kinds::kind_hint(
+                c["subject"].as_str().unwrap_or_default()
+            ));
             c["exception"] = json!(super::kinds::exception(
                 c["subject"].as_str().unwrap_or_default(),
                 c["snippet"].as_str().unwrap_or_default(),

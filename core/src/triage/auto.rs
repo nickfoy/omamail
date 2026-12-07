@@ -100,6 +100,10 @@ impl Bands {
         let Some(setting) = self.settings.iter().find(|s| s.decision == decision) else {
             return "you";
         };
+        // An order, a trip or a statement is never let go as Noise, whatever the model says.
+        if decision == "noise" && !c["kind"].is_null() {
+            return "you";
+        }
         let week = self.week.get(decision).copied().unwrap_or_default();
         if setting.automatic
             && confidence >= setting.auto_at
@@ -275,6 +279,9 @@ mod tests {
         let mut c = conversation("order", 0.97);
         c["exception"] = json!("Delivery problem");
         assert_eq!(on.band(&c, false), "you");
+        let mut order = conversation("noise", 0.99);
+        order["kind"] = json!("order");
+        assert_eq!(on.band(&order, false), "you");
         let unmeasured = json!({"suggestion": {"decision": "noise", "confidence": null}});
         assert_eq!(on.band(&unmeasured, false), "you");
     }
