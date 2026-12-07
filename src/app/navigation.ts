@@ -11,7 +11,7 @@ export const OVERLAYS = ["compose", "eventComposer", "help"] as const;
 /** Every place there is. */
 export const KINDS = [
   "list", "calendar", "reader", "calendarDetail", "settings",
-  "picker", "setup", "compose", "eventComposer", "help",
+  "picker", "setup", "compose", "eventComposer", "help", "triage",
 ] as const;
 export type NavKind = (typeof KINDS)[number];
 

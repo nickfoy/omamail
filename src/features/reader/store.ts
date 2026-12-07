@@ -180,7 +180,7 @@ const summaryOf = computed<ReaderSummary | null>(() => {
 /** Where the open message lives: the account and the id its provider uses. */
 function owner() {
   const id = untracked(() => openId());
-  const found = listStore.ownerOf(id);
+  const found = held && held.sourceId === id ? held : listStore.ownerOf(id);
   const account = untracked(() => app.accounts()).find((a) => a.id === found.accountId) ?? null;
   return { id, accountId: found.accountId, sourceId: found.sourceId, provider: account?.provider ?? "", email: account?.email ?? "" };
 }
@@ -325,7 +325,8 @@ function apply(resource: any, cached: boolean, allowedAtRead: boolean, mine: num
 /** Opening is reading: the open row goes read at once, on the click rather than
  * when the body arrives, and once, quietly (its own Undo is noise). */
 function markOpenRead() {
-  if (markedRead) return;
+  // A message held by Triage is only looked at: its decision says what happens to it.
+  if (markedRead || held) return;
   const id = untracked(() => openId());
   const row = untracked(() => listStore.rowFor(id));
   if (row && row.unread) markedRead = listStore.act("markRead", [id], { quiet: true, stay: true });
@@ -1151,6 +1152,9 @@ const canOpenOnWeb = computed(() => {
 let started = false;
 /** Set by `previewMessage`: the selection no longer drives the reader. */
 let pinned = false;
+/** Set by `hold`: a message the list does not hold (Triage's), by its account
+ * and provider id. The selection does not drive the reader meanwhile. */
+let held: { accountId: string; sourceId: string } | null = null;
 
 /** Follows the open message while the reader is mounted. Settings, compose and
  * Calendar replace the mail panes, so the reader unmounts and its effects end
@@ -1165,7 +1169,7 @@ export function useReader() {
   effect(() => {
     const id = app.selectedId();
     untracked(() => {
-      if (!pinned && id !== openId()) open(id);
+      if (!pinned && !held && id !== openId()) open(id);
     });
   });
   // A new message starts its own reconcile; the invitation arriving (or
@@ -1217,6 +1221,19 @@ export function previewMessage(id: string, resource: any) {
 }
 
 export const reader = {
+  /** Shows message `sourceId` of `accountId` whatever the list holds, without
+   * marking it read, until `release`. */
+  hold(accountId: string, sourceId: string) {
+    if (held && held.accountId === accountId && held.sourceId === sourceId) return;
+    held = { accountId, sourceId };
+    open(sourceId);
+  },
+  /** Hands the reader back to the list's selection. */
+  release() {
+    if (!held) return;
+    held = null;
+    open("");
+  },
   id: () => openId(),
   summary: summaryOf,
   loading: () => loading(),
@@ -1278,6 +1295,8 @@ export const reader = {
   bodyText: () => body().text,
   /** The message came from a mailing list (it offers an unsubscribe). */
   listMail: computed(() => unsubscribe().available === true),
+  /** The open message's unsubscribe offer, as its List-Unsubscribe headers made it. */
+  unsubscribeInfo: () => unsubscribe(),
   /** A line on the window's status (MailAccount.fail). */
   notice: (text: string) => note(text),
   suggestions: () => suggestions(),

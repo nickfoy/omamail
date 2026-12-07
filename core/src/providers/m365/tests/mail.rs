@@ -63,6 +63,7 @@ async fn a_listing_pages_a_folder_newest_first_with_the_counts_the_screen_shows(
     );
     let select = listing.param("$select").unwrap();
     assert!(select.contains("bodyPreview") && !select.contains("body,"));
+    assert!(select.split(',').any(|field| field == "conversationId"));
     assert_eq!(listing.header("prefer"), Some("IdType=\"ImmutableId\""));
     assert_eq!(listing.header("authorization"), Some("Bearer access-1"));
     let token = first["page"]["nextPageToken"].as_str().unwrap();

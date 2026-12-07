@@ -26,3 +26,4 @@ pub mod sync;
 #[cfg(test)]
 mod test_support;
 pub mod tls;
+pub mod triage;

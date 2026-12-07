@@ -1,0 +1,680 @@
+// Triage on a stand-in backend: the page opens from the sidebar with one tab
+// per Outlook mailbox, a decision sends `triage.decide` for every queued
+// message of the conversation in front and moves on, the newest message shows
+// in full, Act asks for its
+// deadline in place of the decision row, Skip sends nothing, and Undo sends
+// `triage.undo` with the decision's rows and brings the conversation back.
+import { expect, open, test } from "nsh/test";
+
+const ACCOUNTS = [
+  { email: "me@contoso.com", provider: "m365", label: "Contoso" },
+  { email: "me@fabrikam.com", provider: "m365", label: "Fabrikam" },
+];
+
+const DEADLINES = [
+  { id: "today", label: "Today", date: "2026-12-07", due: "2026-12-07T17:00:00Z" },
+  { id: "tomorrow", label: "Tomorrow", date: "2026-12-08", due: "2026-12-08T17:00:00Z" },
+];
+
+function conversation(n: number, ids: string[]) {
+  return {
+    threadId: `t${n}`, ids, latestId: ids[0], subject: `Subject ${n}`, snippet: `Snippet ${n}`,
+    from: { name: `Sender ${n}`, email: `s${n}@example.com` }, date: new Date().toISOString(),
+    count: ids.length, unread: true,
+  };
+}
+
+type Options = {
+  delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean; ai?: boolean;
+  /** Learning's suggestion for the first conversation, and how sure it is. */
+  suggest?: number;
+  /** Conversations 2 and 4 wait in the Noise pile. */
+  piles?: boolean;
+  /** OpenAI read conversation 1 as an order; conversation 3 is still being read. */
+  openai?: boolean;
+};
+
+const PILED = { decision: "noise", confidence: 0.85, score: 0.9, reason: "9 of 10 from this sender went unread or to Noise" };
+
+const REPLAY = { total: 50, samples: 400, byConfidence: [[75, 10, 2], [93, 30, 1], [99, 5, 0]] };
+
+const DIGEST = {
+  id: 7, builtAt: "2026-12-05T17:30:00Z", opened: false, votes: [],
+  body: {
+    minutes: 4,
+    sources: [{ name: "The Batch", email: "batch@news.example", accountId: "m365:me@contoso.com", messageId: "d1", subject: "Issue 1" }],
+    topics: [{ name: "AI", stories: [{ title: "A model ships", summary: "It does things.", from: [0], links: ["https://news.example/a"] }] }],
+  },
+};
+
+function backend(calls: { method: string; params: any }[], options: Options = {}) {
+  let keyed = false;
+  return {
+    "omamail-native": {
+      "Backend.request": (method: string, params: any) => {
+        calls.push({ method, params });
+        switch (method) {
+          case "accounts.read":
+            return { result: { revision: "r1", registry: { version: 1, accounts: ACCOUNTS, activeId: "" } } };
+          case "triage.queue": {
+            const list = params.accountId === "m365:me@contoso.com"
+              ? [{ ...conversation(1, ["a1", "a2"]), client: params.order === "priority", oldest: new Date(Date.now() - 26 * 3_600_000).toISOString(),
+                  suggestion: options.suggest === undefined ? null
+                    : { decision: "noise", confidence: options.suggest, score: 0.99, reason: "14 of 15 from this sender went unread or to Noise" } },
+                { ...conversation(2, ["b1"]), ...(options.piles ? { band: "pile", suggestion: PILED } : {}) },
+                { ...conversation(3, ["c1"]), screen: options.screen === true, ...(options.openai ? { reading: true } : {}) },
+                ...(options.piles ? [{ ...conversation(4, ["d1"]), band: "pile", suggestion: PILED }] : [])]
+              : [];
+            const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
+              ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
+              : [];
+            if (options.openai && list.length > 0) {
+              (list as any[])[0] = { ...list[0], suggestion: { decision: "order", confidence: 0.93, score: 0, reason: "", by: "openai" },
+                learned: { decision: "noise", confidence: 0.8, score: 0.9, reason: "8 of 10 went unread" } };
+            }
+            const reading = list.filter((c: any) => c.reading === true).length;
+            return { result: { total: list.length, complete: true, conversations: list, ruled, deadlines: DEADLINES, reading, classifierError: null } };
+          }
+          case "triage.decide":
+            return { result: { decisionIds: params.ids.map((_: string, i: number) => 10 + i), succeededIds: params.ids, failedIds: [], error: null } };
+          case "reader.open":
+            return { result: {
+              nativeContent: { body: { text: `The whole of message ${params.id}, well past any preview.`, source: "text" }, attachments: [] },
+              nativeRender: {},
+              headers: options.list ? [
+                { name: "List-Unsubscribe", value: "<https://lists.example.com/u/1>" },
+                { name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" },
+              ] : [],
+              nativeSummary: {
+                id: params.id, threadId: "t1", subject: "Subject 1", messageId: "<orig@example.com>",
+                from: { name: "Sender 1", email: "s1@example.com" }, to: [{ email: "me@contoso.com" }], cc: [{ email: "ann@example.com" }],
+              },
+            } };
+          case "message.composeText":
+            return { result: { body: "\n\n-- \nMe\n\n> quoted", quote: "> quoted", replySubject: "Re: Subject 1" } };
+          case "message.compose":
+            return { result: { raw: "UkFX", draftId: "" } };
+          case "outbox.enqueue": {
+            const entry = { id: params.sendId, state: options.delivered ? "sent" : "queued", queuedAt: Date.now(), dueAt: Date.now() + 10_000 };
+            return { result: { snapshot: { accountId: params.accountId, revision: 1, entries: [entry] } } };
+          }
+          case "outbox.undo":
+            return { result: { snapshot: { accountId: params.accountId, revision: 2, entries: [{ id: params.sendId, state: "cancelled" }] }, id: params.sendId } };
+          case "outbox.snapshot":
+            return { result: { accountId: params.accountId, entries: [] } };
+          case "triage.conversation":
+            return { result: { messages: params.threadId === "t1" ? [
+              { id: "e1", folder: "inbox", date: "2026-12-01T10:00:00.000Z", from: { name: "Sender 1", email: "s1@example.com" }, subject: "Subject 1", snippet: "First ask", unread: false },
+              { id: "e2", folder: "sent", date: "2026-12-02T10:00:00.000Z", from: { name: "", email: "me@contoso.com" }, subject: "Re: Subject 1", snippet: "My answer", unread: false },
+              { id: "a1", folder: "inbox", date: new Date().toISOString(), from: { name: "Sender 1", email: "s1@example.com" }, subject: "Subject 1", snippet: "Snippet 1", unread: true },
+            ] : [] } };
+          case "triage.replied":
+            return { result: { succeededIds: params.ids, failedIds: [], decisionIds: [20], sentId: "sent-1", followUp: params.followUp ? "set" : "none", error: null } };
+          case "m365.invitation":
+            return { result: { invitation: options.invite && params.messageId === "a1" ? {
+              subject: "Quarterly review", start: "2099-01-09T15:00:00Z", end: "2099-01-09T16:00:00Z", allDay: false,
+              location: "Room 4", organizer: { name: "Ann", email: "ann@example.org" }, response: "none", cancelled: false,
+              clashes: [{ subject: "Standup", start: "2099-01-09T15:30:00Z", end: "2099-01-09T15:45:00Z" }],
+            } : null } };
+          case "m365.respond":
+            return { result: { response: params.response } };
+          case "agent.providerStatus":
+            return { result: { available: options.ai === true, provider: options.ai ? "claude" : "" } };
+          case "agent.jobStart":
+            return { result: { id: "job1" } };
+          case "agent.jobShow":
+            return { result: { job: { id: "job1", state: "done" }, output:
+              'Here it is: {"ask": "Wants the revised quote by Friday", "changed": "She accepted the 3-year term", "replies": ["Yes, Friday works.", "Not this week, sorry."], "decision": "finance", "why": "A statement with nothing to do"}' } };
+          case "triage.clientSuggestions":
+            return { result: { suggestions: [{ key: "globex.example", replied: 4, threads: 5 }, { key: "acme.example", replied: 9, threads: 9 }] } };
+          case "agent.jobForget":
+            return { result: {} };
+          case "triage.rule":
+            return { result: { pattern: params.pattern, rule: params.rule, prior: null } };
+          case "triage.client":
+            return { result: { key: params.key ?? String(params.sender).split("@")[1], client: params.client, prior: false } };
+          case "triage.clients":
+            return { result: { clients: [{ key: "acme.example", name: "" }] } };
+          case "triage.rules":
+            return { result: { rules: [{ pattern: "@shop.example", rule: "order" }] } };
+          case "public.unsubscribe":
+            return { result: { status: 200 } };
+          case "triage.classifier":
+            return { result: { configured: keyed, model: "gpt-6-luna", classified: keyed ? 12 : 0, reading: 0, error: null,
+              defaultRules: "- GitHub notifications are noise." } };
+          case "triage.classifierReread":
+            return { result: { forgotten: 3 } };
+          case "triage.setClassifierKey":
+            if (params.key === "sk-refused-key-000000000") return { result: { saved: false, error: "OpenAI refused the key" } };
+            keyed = true;
+            return { result: { saved: true, error: null } };
+          case "triage.rebands":
+            return { result: { conversations: [], reading: 0, classifierError: null } };
+          case "triage.automation":
+            return { result: { days: 30, decisions: [
+              { decision: "noise", automatic: false, autoAt: 0.92, pileAt: 0.7, paused: false, week: { filed: 0, undone: 0 }, replay: REPLAY },
+              { decision: "watch", automatic: false, autoAt: 0.9, pileAt: 0.7, paused: false, week: { filed: 0, undone: 0 }, replay: { total: 0, samples: 3, byConfidence: [] } },
+            ] } };
+          case "triage.setAutomation":
+            return { result: params };
+          case "triage.automated":
+            return { result: { days: 7, conversations: [{
+              accountId: "m365:me@contoso.com", threadId: "f1", decision: "noise", source: "auto", confidence: 0.97,
+              decidedAt: new Date().toISOString(), subject: "Weekly deals", from: { name: "Shop", email: "deals@shop.example" },
+              decisionIds: [31, 32], undone: false,
+            }] } };
+          case "triage.orders":
+            return { result: { orders: [
+              { accountId: "m365:me@contoso.com", threadId: "o1", messageIds: ["o1", "o2"], merchant: "Amazon", orderNo: "203-1", status: "shipped",
+                carrier: "UPS", tracking: "1Z999", amount: "$24.10", expected: "2026-12-09", date: new Date().toISOString(), subject: "Shipped", business: null },
+              { accountId: "m365:me@contoso.com", threadId: "o3", messageIds: ["o3"], merchant: "Uber", orderNo: "", status: "receipt",
+                carrier: "", tracking: "", amount: "$18.00", expected: null, date: "2026-10-01T10:00:00Z", subject: "Your trip receipt", business: null },
+            ] } };
+          case "triage.business":
+            return { result: { business: params.business } };
+          case "triage.digests":
+            return { result: { digests: [DIGEST], interest: {} } };
+          case "triage.digestVote":
+            return { result: params };
+          case "triage.digestOpened":
+            return { result: params };
+          case "triage.undo":
+            return { result: { succeededIds: ["a1", "a2"], failedIds: [], error: null } };
+          default:
+            return { result: null };
+        }
+      },
+      "Backend.nextEvent": () => null,
+      "Backend.shutdown": () => undefined,
+      "Backend.os": () => "linux",
+      "Backend.readConfig": (name: string) => (name === "analytics.json" ? "false" : null),
+      "Backend.writeConfig": (name: string, text: string) => {
+        // The backend's allowlist (core/src/platform/app_config.rs): any other name is refused.
+        if (!["credentials.json", "window.json", "calendars.json", "analytics.json", "triage.json"].includes(name)) {
+          throw new Error("config_name_refused");
+        }
+        calls.push({ method: "Backend.writeConfig", params: { name, text } });
+      },
+    },
+  };
+}
+
+async function start(options: Options = {}, first = "text:Subject 1") {
+  const calls: { method: string; params: any }[] = [];
+  const app = await open("../../../App.tsx", { modules: backend(calls, options), width: 1280, height: 820, platform: "linux" });
+  await app.waitFor("id:sidebar-triage");
+  await app.press("id:sidebar-triage");
+  await app.waitFor(first);
+  return { app, calls };
+}
+
+// nsh/test waits on the screen; a decision is let past the double-press guard first.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+
+test("triage opens with a tab per Outlook mailbox and the newest conversation in front", async () => {
+  const { app, calls } = await start();
+  expect(app.shows("id:triage-tab-contoso.com")).toBe(true);
+  expect(app.shows("id:triage-tab-fabrikam.com")).toBe(true);
+  // The newest message is read in full through the reader, without marking it read.
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  const read = calls.find((c) => c.method === "reader.open");
+  expect(read?.params.accountId).toBe("m365:me@contoso.com");
+  expect(calls.filter((c) => c.method === "m365.modify" || c.method === "triage.decide").map((c) => JSON.stringify(c))).toEqual([]);
+  const queues = calls.filter((c) => c.method === "triage.queue").map((c) => c.params.accountId).sort();
+  expect(queues).toEqual(["m365:me@contoso.com", "m365:me@fabrikam.com"]);
+});
+
+test("triage Noise decides every queued message of the conversation and moves on", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-noise");
+  await app.waitFor("text:Subject 2");
+  const decide = calls.find((c) => c.method === "triage.decide");
+  expect(decide?.params).toEqual({ accountId: "m365:me@contoso.com", threadId: "t1", ids: ["a1", "a2"], decision: "noise" });
+});
+
+test("triage Done archives a conversation that needs nothing, apart from Noise", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-done");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("done");
+});
+
+test("triage Digest archives the conversation for the Digest and moves on", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-digest");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("digest");
+});
+
+test("triage Know archives the conversation to be saved to Hermes's memory", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-know");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("know");
+});
+
+test("triage Orders archives the conversation for Orders & Receipts", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-order");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("order");
+});
+
+test("triage Finance files the conversation, and Bill asks when to pay it", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-finance");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("finance");
+  await settle();
+  await app.press("id:triage-bill");
+  await app.waitFor("text:Pay by");
+  await app.press("id:triage-due-tomorrow");
+  await app.waitFor("text:Subject 3");
+  const bill = calls.filter((c) => c.method === "triage.decide")[1]?.params;
+  expect(bill.decision).toBe("bill");
+  expect(bill.due).toBe("2026-12-08T17:00:00Z");
+});
+
+test("triage Act asks for the deadline in place of the decision row", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-act");
+  await app.waitFor("id:triage-due-tomorrow");
+  expect(app.shows("id:triage-noise")).toBe(false);
+  await app.press("id:triage-due-tomorrow");
+  await app.waitFor("text:Subject 2");
+  const decide = calls.find((c) => c.method === "triage.decide");
+  expect(decide?.params.decision).toBe("act");
+  expect(decide?.params.due).toBe("2026-12-08T17:00:00Z");
+});
+
+test("triage Skip sends nothing and Undo brings a decided conversation back", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-skip");
+  await app.waitFor("text:Subject 2");
+  expect(calls.some((c) => c.method === "triage.decide")).toBe(false);
+  await settle();
+  await app.press("id:triage-watch");
+  await app.waitFor("text:Subject 3");
+  await app.press("id:triage-undo");
+  await app.waitFor("text:Subject 2");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.undo"));
+  expect(calls.find((c) => c.method === "triage.undo")?.params).toEqual({ accountId: "m365:me@contoso.com", decisionIds: [10] });
+});
+
+async function writeReply(app: Awaited<ReturnType<typeof open>>) {
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  await app.press("id:triage-reply-open");
+  await app.waitFor("text:To s1@example.com");
+  await app.type("id:triage-reply-text", "Thanks, Friday works.");
+}
+
+test("triage Reply sends through the outbox, then files the conversation with its follow-up", async () => {
+  const { app, calls } = await start({ delivered: true });
+  await writeReply(app);
+  await app.press("id:triage-send");
+  await app.waitFor("text:Subject 2");
+  const composed = calls.find((c) => c.method === "message.compose")?.params.fields;
+  expect(composed.to).toBe("s1@example.com");
+  expect(composed.subject).toBe("Re: Subject 1");
+  expect(composed.inReplyTo).toBe("<orig@example.com>");
+  expect(composed.body.startsWith("Thanks, Friday works.\n\n-- \nMe")).toBe(true);
+  expect(String(composed.messageId)).toMatch(/^<[a-z0-9]+\.triage@contoso\.com>$/);
+  expect(calls.some((c) => c.method === "outbox.enqueue")).toBe(true);
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
+  const replied = calls.find((c) => c.method === "triage.replied")!.params;
+  expect(replied.ids).toEqual(["a1", "a2"]);
+  expect(replied.messageId).toBe(composed.messageId);
+  expect(replied.followUp.kind).toBe("waiting");
+  // Nothing was decided, drafted or archived by any other path.
+  expect(calls.some((c) => c.method === "triage.decide" || c.method.endsWith("saveDraft"))).toBe(false);
+});
+
+test("triage Reply all copies the other recipients", async () => {
+  const { app, calls } = await start({ delivered: true });
+  await writeReply(app);
+  await app.press("text:Reply all");
+  await app.waitFor("text:To s1@example.com · Cc ann@example.com");
+  await app.press("id:triage-send-plain");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
+  expect(calls.find((c) => c.method === "message.compose")?.params.fields.cc).toBe("ann@example.com");
+  expect(calls.find((c) => c.method === "triage.replied")!.params.followUp).toBe(undefined);
+});
+
+test("triage Undo takes a queued reply back and nothing is filed", async () => {
+  const { app, calls } = await start();
+  await writeReply(app);
+  await app.press("id:triage-send");
+  await app.waitFor("text:Subject 2");
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitUntil(() => calls.some((c) => c.method === "outbox.undo"));
+  await app.waitFor("text:Subject 1");
+  expect(calls.some((c) => c.method === "triage.replied")).toBe(false);
+});
+
+test("triage shows a conversation's earlier messages and opens one in the reader", async () => {
+  const { app, calls } = await start();
+  await app.waitFor("text:Show 2 earlier messages");
+  await app.press("id:triage-earlier-toggle");
+  await app.waitFor("text:My answer");
+  expect(app.shows("text:You")).toBe(true);
+  await app.press("id:triage-earlier-e1");
+  await app.waitFor("text:The whole of message e1, well past any preview.");
+  await app.press("id:triage-newest");
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  expect(calls.filter((c) => c.method === "reader.open").some((c) => c.params.id === "e1")).toBe(true);
+});
+
+test("triage files ruled conversations without asking and can take them all back", async () => {
+  const { app, calls } = await start({ ruled: true });
+  await app.waitFor("text:Filed by your rules: 2");
+  const filed = calls.filter((c) => c.method === "triage.decide").map((c) => c.params);
+  expect(filed.map((p) => [p.threadId, p.decision, p.source])).toEqual([["t8", "finance", "rule"], ["t9", "noise", "rule"]]);
+  expect(app.shows("text:Subject 1")).toBe(true);
+  await app.press("id:triage-rule-run-undo");
+  await app.waitFor("text:Subject 8");
+  const undo = calls.find((c) => c.method === "triage.undo");
+  expect(undo?.params.decisionIds).toEqual([10, 10, 11]);
+});
+
+test("triage Always saves a sender rule, files the conversation, and Undo takes both back", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-always");
+  await app.waitFor("id:triage-always-row");
+  await app.press("text:anyone at example.com");
+  await app.press("id:triage-always-finance");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "@example.com", rule: "finance" });
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("finance");
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitFor("text:Subject 1");
+  await settle();
+  const rules = calls.filter((c) => c.method === "triage.rule").map((c) => c.params);
+  expect(rules[1]).toEqual({ pattern: "@example.com", rule: null });
+});
+
+test("triage Unsubscribe + Noise posts the list's one-click unsubscribe and adds Always Noise", async () => {
+  const { app, calls } = await start({ list: true });
+  await app.waitFor("id:triage-unsubscribe");
+  await app.press("id:triage-unsubscribe");
+  await app.waitFor("text:Subject 2");
+  await settle();
+  expect(calls.find((c) => c.method === "public.unsubscribe")?.params).toEqual({ url: "https://lists.example.com/u/1" });
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "s1@example.com", rule: "noise" });
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("noise");
+});
+
+test("triage lists the sender rules and removes one", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-settings");
+  await app.waitFor("text:Anyone at shop.example");
+  await app.press("id:triage-rule-remove-@shop.example");
+  await settle();
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "@shop.example", rule: null });
+  expect(app.shows("id:triage-unsubscribe")).toBe(false);
+});
+
+test("triage answers an invitation through the calendar, shows the clash, then archives it", async () => {
+  const { app, calls } = await start({ invite: true });
+  await app.waitFor("id:triage-accept");
+  expect(app.shows("id:triage-clashes")).toBe(true);
+  await app.press("id:triage-tentative");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "m365.respond")?.params).toEqual({
+    accountId: "m365:me@contoso.com", messageId: "a1", response: "tentative",
+  });
+  expect(calls.find((c) => c.method === "triage.decide")?.params.decision).toBe("invite");
+  // Mail that is not an invitation has no answer buttons.
+  expect(app.shows("id:triage-accept")).toBe(false);
+});
+
+test("triage reads the queue in Priority order and shows how long a client has waited", async () => {
+  const { app, calls } = await start();
+  expect(calls.find((c) => c.method === "triage.queue")?.params.order).toBe("priority");
+  await app.waitFor("text:CLIENT · waiting 26h");
+  await app.press("id:triage-mark-client");
+  await app.waitFor("text:Mark as client");
+  expect(calls.find((c) => c.method === "triage.client")?.params).toEqual({ sender: "s1@example.com", client: false });
+  expect(app.shows("id:triage-client")).toBe(false);
+});
+
+test("triage lists the clients, adds one by hand and removes one", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-settings");
+  await app.waitFor("id:triage-client-acme.example");
+  await app.type("id:triage-client-add-text", "globex.example");
+  await app.press("id:triage-client-add");
+  await settle();
+  await app.press("id:triage-client-remove-acme.example");
+  await settle();
+  const changes = calls.filter((c) => c.method === "triage.client").map((c) => c.params);
+  expect(changes).toEqual([{ key: "globex.example", client: true }, { key: "acme.example", client: false }]);
+});
+
+async function screening() {
+  const calls: { method: string; params: any }[] = [];
+  const app = await open("../../../App.tsx", { modules: backend(calls, { screen: true }), width: 1280, height: 820, platform: "linux" });
+  await app.waitFor("id:sidebar-triage");
+  await app.press("id:sidebar-triage");
+  await app.waitFor("text:New senders (1)");
+  return { app, calls };
+}
+
+test("triage screens a new sender first: No files their mail as Noise for good", async () => {
+  const { app, calls } = await screening();
+  expect(app.shows("id:triage-decisions")).toBe(false);
+  await app.press("id:triage-screen-no-t3");
+  await app.waitFor("id:triage-decisions");
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "s3@example.com", rule: "noise" });
+  expect(calls.find((c) => c.method === "triage.decide")?.params).toMatchObject({ threadId: "t3", decision: "noise" });
+  expect(app.shows("text:Subject 1")).toBe(true);
+});
+
+test("triage Screener Yes lets the sender in, and Later leaves them in the queue", async () => {
+  const { app, calls } = await screening();
+  await app.press("id:triage-screen-yes-t3");
+  await app.waitFor("id:triage-decisions");
+  expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "s3@example.com", rule: "screened_in" });
+  expect(calls.some((c) => c.method === "triage.decide")).toBe(false);
+});
+
+test("triage Screener Later shows the queue with the new sender still in it", async () => {
+  const { app, calls } = await screening();
+  await app.press("id:triage-screen-later");
+  await app.waitFor("id:triage-decisions");
+  expect(calls.some((c) => c.method === "triage.rule")).toBe(false);
+});
+
+test("triage shows Claude's TLDR, and a suggestion fills the reply without choosing who it goes to", async () => {
+  const { app, calls } = await start({ ai: true, delivered: true });
+  await app.waitFor("text:Wants the revised quote by Friday");
+  expect(app.shows("text:Changed: She accepted the 3-year term")).toBe(true);
+  const started = calls.find((c) => c.method === "agent.jobStart")!.params;
+  expect(started.provider).toBe("claude");
+  expect(started.payload.messageId).toBe("a1");
+  expect(JSON.parse(started.payload.message).text).toBe("The whole of message a1, well past any preview.");
+  expect(started.payload.threadContext).toContain("Owner, 2026-12-02T10:00:00.000Z: My answer");
+  await app.waitUntil(() => calls.some((c) => c.method === "agent.jobForget"));
+  await app.press("id:triage-reply-open");
+  await app.waitFor("text:To s1@example.com");
+  await app.press("id:triage-suggestion-0");
+  await app.press("id:triage-send");
+  await app.waitFor("text:Subject 2");
+  const composed = calls.find((c) => c.method === "message.compose")?.params.fields;
+  expect(composed.to).toBe("s1@example.com");
+  expect(composed.body.startsWith("Yes, Friday works.\n\n-- \nMe")).toBe(true);
+});
+
+test("triage shows no TLDR when Claude is not available", async () => {
+  const { app, calls } = await start();
+  await app.waitFor("text:The whole of message a1, well past any preview.");
+  await app.waitUntil(() => calls.some((c) => c.method === "agent.providerStatus"));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(app.shows("id:triage-tldr")).toBe(false);
+  expect(calls.some((c) => c.method === "agent.jobStart")).toBe(false);
+});
+
+// The highlighted (primary) decision is the one whose fill differs from the plain buttons'.
+const fill = (app: any, id: string) => app.viewStyle(`id:${id}`)?.backgroundColor;
+
+test("triage highlights the suggested decision instead of Reply, with its confidence and reason, and keeps it with yours", async () => {
+  const { app, calls } = await start({ suggest: 0.94 });
+  await app.waitFor("text:Suggested: Noise · 94% · 14 of 15 from this sender went unread or to Noise");
+  expect(app.shows("text:Noise ★")).toBe(false);
+  expect(fill(app, "triage-noise")).not.toBe(fill(app, "triage-reply-open"));
+  expect(fill(app, "triage-reply-open")).toBe(fill(app, "triage-done"));
+  await app.press("id:triage-noise");
+  await app.waitFor("text:Subject 2");
+  expect(calls.find((c) => c.method === "triage.decide")?.params).toMatchObject({ decision: "noise", suggested: "noise", confidence: 0.94 });
+});
+
+test("with no suggestion, Reply is the highlighted decision", async () => {
+  const { app } = await start();
+  await app.waitFor("id:triage-reply-open");
+  await app.waitUntil(() => !!fill(app, "triage-reply-open"));
+  expect(fill(app, "triage-reply-open")).not.toBe(fill(app, "triage-noise"));
+});
+
+test("triage shows Claude's suggestion when learning is unsure", async () => {
+  const { app } = await start({ suggest: 0.3, ai: true });
+  await app.waitFor("text:Claude suggests: Finance · A statement with nothing to do");
+  expect(fill(app, "triage-finance")).not.toBe(fill(app, "triage-noise"));
+  expect(fill(app, "triage-noise")).toBe(fill(app, "triage-reply-open"));
+});
+
+test("triage proposes client domains from history, and Not a client is remembered", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-settings");
+  await app.waitFor("text:globex.example · you replied in 4 of 5 conversations");
+  // A domain already on the list is not proposed.
+  expect(app.shows("id:triage-client-suggestion-acme.example")).toBe(false);
+  await app.press("id:triage-client-dismiss-globex.example");
+  await settle();
+  expect(app.shows("id:triage-client-suggestion-globex.example")).toBe(false);
+  const saved = calls.find((c) => c.method === "Backend.writeConfig" && c.params.name === "triage.json");
+  expect(JSON.parse(saved!.params.text)).toEqual({ notClients: ["globex.example"] });
+});
+
+test("triage shows confident piles before Needs you, Accept all files the pile and one Undo takes it back", async () => {
+  const { app, calls } = await start({ piles: true }, "id:triage-piles");
+  expect(app.shows("text:Noise (2)")).toBe(true);
+  await app.press("id:triage-pile-accept-noise");
+  await app.waitFor("text:Subject 1");
+  const decided = calls.filter((c) => c.method === "triage.decide").map((c) => [c.params.threadId, c.params.decision, c.params.suggested]);
+  expect(decided).toEqual([["t2", "noise", "noise"], ["t4", "noise", "noise"]]);
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitFor("id:triage-piles");
+  await settle();
+  expect(calls.filter((c) => c.method === "triage.undo").length).toBe(2);
+  expect(app.shows("text:Noise (2)")).toBe(true);
+});
+
+test("triage Not this takes a conversation out of its pile to Needs you", async () => {
+  const { app, calls } = await start({ piles: true }, "id:triage-piles");
+  await app.press("id:triage-pile-review-noise");
+  await app.waitFor("id:triage-pile-row-t2");
+  await app.press("id:triage-pile-out-t2");
+  await app.waitFor("text:Noise (1)");
+  await app.press("id:triage-piles-later");
+  await app.waitFor("text:Subject 1");
+  expect(calls.some((c) => c.method === "triage.decide")).toBe(false);
+});
+
+test("triage settings show what each threshold would have done, and Automatic is saved", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-settings");
+  await app.waitFor("id:triage-automation-noise");
+  expect(app.shows("text:Automatic: would have filed 35 of 50 · 1 you'd have changed · Pile: would have filed 45 of 50 · 3 you'd have changed")).toBe(true);
+  expect(app.shows("text:Automatic: learning (3 examples so far) · Pile: learning (3 examples so far)")).toBe(true);
+  await app.press("id:triage-automatic-noise");
+  await settle();
+  const saved = calls.find((c) => c.method === "triage.setAutomation");
+  expect(saved?.params).toEqual({ decision: "noise", automatic: true, autoAt: 0.92, pileAt: 0.7 });
+  await app.press("id:triage-auto-at-noise-up");
+  await settle();
+  expect(calls.filter((c) => c.method === "triage.setAutomation").at(-1)?.params.autoAt).toBe(0.93);
+});
+
+test("triage Auto-triaged lists what was filed without you, with Undo", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-auto");
+  await app.waitFor("text:Weekly deals");
+  await app.press("id:triage-auto-undo-f1");
+  await app.waitFor("text:Back in the Inbox");
+  expect(calls.find((c) => c.method === "triage.undo")?.params).toEqual({ accountId: "m365:me@contoso.com", decisionIds: [31, 32] });
+});
+
+test("triage Orders groups orders by where they are and marks receipts as business", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-orders");
+  await app.waitFor("text:Arriving");
+  expect(app.shows("text:Amazon · 203-1")).toBe(true);
+  expect(app.shows("text:Shipped · due 2026-12-09 · UPS 1Z999 · $24.10")).toBe(true);
+  expect(app.shows("text:Receipts and earlier orders")).toBe(true);
+  await app.press("id:triage-order-business-o3");
+  await settle();
+  expect(calls.find((c) => c.method === "triage.business")?.params).toEqual({ accountId: "m365:me@contoso.com", messageIds: ["o3"], business: true });
+});
+
+test("triage Digest shows stories by topic, and votes teach what comes first", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-digest");
+  await app.waitFor("text:A model ships");
+  expect(app.shows("text:In The Batch")).toBe(true);
+  expect(calls.some((c) => c.method === "triage.digestOpened" && c.params.id === 7)).toBe(true);
+  await app.press("id:triage-story-down-0");
+  await settle();
+  expect(calls.find((c) => c.method === "triage.digestVote")?.params).toEqual({
+    digestId: 7, item: 0, vote: "down", on: true, topic: "AI", sources: ["batch@news.example"],
+  });
+});
+
+test("triage groups a pile's review by sender domain, and accepts one domain at a time", async () => {
+  const { app, calls } = await start({ piles: true }, "id:triage-piles");
+  await app.press("id:triage-pile-review-noise");
+  await app.waitFor("text:example.com (2)");
+  await app.press("id:triage-pile-domain-accept-example.com");
+  await app.waitFor("text:Subject 1");
+  expect(calls.filter((c) => c.method === "triage.decide").map((c) => c.params.threadId)).toEqual(["t2", "t4"]);
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitFor("id:triage-piles");
+  await settle();
+  expect(calls.filter((c) => c.method === "triage.undo").length).toBe(2);
+});
+
+test("OpenAI's reading is the suggestion, beside what your history says, and unread conversations are named", async () => {
+  const { app } = await start({ openai: true });
+  await app.waitFor("text:OpenAI suggests: Orders · 93% · your history says Noise");
+  expect(app.shows("id:triage-reading")).toBe(true);
+  await app.waitFor("text:OpenAI is reading 1 conversation. Until it has, they wait in Needs you; piles fill in as it goes.");
+});
+
+test("an OpenAI key is checked before it is kept, and a refused one says why", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-settings");
+  await app.waitFor("id:triage-classifier-key");
+  await app.type("id:triage-classifier-key", "sk-refused-key-000000000");
+  await app.press("id:triage-classifier-save");
+  await app.waitFor("text:OpenAI refused the key");
+  expect(app.shows("id:triage-classifier-on")).toBe(false);
+  // A refused key stays in the field to be corrected.
+  await app.clear("id:triage-classifier-key");
+  await app.type("id:triage-classifier-key", "sk-proj-good-key-0000000");
+  await app.press("id:triage-classifier-save");
+  await app.waitFor("text:On · gpt-6-luna · 12 read since Omamail started");
+  expect(calls.filter((c) => c.method === "triage.setClassifierKey").map((c) => c.params.key))
+    .toEqual(["sk-refused-key-000000000", "sk-proj-good-key-0000000"]);
+  // Your rules start from the default; saving keeps them and reads the Inbox again.
+  await app.waitFor("text:- GitHub notifications are noise.");
+  await app.type("id:triage-classifier-rules-text", "\n- Family mail is never Done.");
+  await app.press("id:triage-classifier-rules-save");
+  await app.waitFor("text:Saved. OpenAI is reading the Inbox again with them.");
+  const written = calls.filter((c) => c.method === "Backend.writeConfig").map((c) => JSON.parse(c.params.text));
+  expect(written.at(-1)?.classifierRules).toBe("- GitHub notifications are noise.\n- Family mail is never Done.");
+  expect(calls.some((c) => c.method === "triage.classifierReread")).toBe(true);
+  // The key is never written to a settings file.
+  expect(calls.some((c) => c.method === "Backend.writeConfig" && String(c.params.text).includes("sk-"))).toBe(false);
+});

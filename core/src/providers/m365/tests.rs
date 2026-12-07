@@ -4,7 +4,9 @@
 //! (`mail::tests::isolated`); pure functions are tested directly in `unit`.
 
 mod actions;
+mod categories;
 mod drafts;
+mod invite;
 mod mail;
 mod signin;
 mod unit;
@@ -157,6 +159,8 @@ pub(super) struct State {
     /// Answers of the token endpoint to a device-code grant, in order (default: pending).
     pub device: VecDeque<(u16, Value)>,
     pub sent: Vec<Vec<u8>>,
+    /// The Outlook category list: name and colour.
+    pub categories: Vec<(String, String)>,
     /// Consulted before anything else: a rule that replaces the answer to a chosen request.
     pub hook: Option<Hook>,
     pub seen: Vec<Req>,
@@ -335,6 +339,50 @@ impl State {
                 }
                 None => missing(),
             },
+            ("GET", ["outlook", "masterCategories"]) => {
+                let rows: Vec<_> = self
+                    .categories
+                    .iter()
+                    .map(|(name, color)| json!({"id": name, "displayName": name, "color": color}))
+                    .collect();
+                Resp::json(200, json!({"value": rows}))
+            }
+            ("POST", ["outlook", "masterCategories"]) => {
+                let body = req.json();
+                let name = body["displayName"].as_str().unwrap().to_owned();
+                if self
+                    .categories
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(&name))
+                {
+                    return Resp::json(409, json!({"error": {"code": "ErrorItemExists"}}));
+                }
+                let color = body["color"].as_str().unwrap().to_owned();
+                self.categories.push((name.clone(), color.clone()));
+                Resp::json(
+                    201,
+                    json!({"id": name, "displayName": name, "color": color}),
+                )
+            }
+            ("PATCH", ["outlook", "masterCategories", id]) => {
+                let color = req.json()["color"].as_str().unwrap().to_owned();
+                match self.categories.iter_mut().find(|(n, _)| n == id) {
+                    Some(entry) => {
+                        entry.1 = color;
+                        Resp::json(200, json!({}))
+                    }
+                    None => missing(),
+                }
+            }
+            ("DELETE", ["outlook", "masterCategories", id]) => {
+                match self.categories.iter().position(|(n, _)| n == id) {
+                    Some(at) => {
+                        self.categories.remove(at);
+                        Resp::status(204)
+                    }
+                    None => missing(),
+                }
+            }
             ("POST", ["sendMail"]) => {
                 self.sent.push(req.body.clone());
                 Resp::status(202)

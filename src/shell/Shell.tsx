@@ -18,6 +18,7 @@ import { MessageList } from "../features/list";
 import { MailboxSidebar, MailboxTabs, mailboxStore } from "../features/mailbox";
 import { Reader } from "../features/reader";
 import { SettingsPage, settings } from "../features/settings";
+import { startRunner, TriagePage } from "../features/triage";
 import { keyReport, registerCommand } from "../keys/commands";
 import { keyContext, mouseBack, useKeyRouter } from "../keys/router";
 import { isApple } from "../keys/labels";
@@ -61,6 +62,8 @@ export function Shell(props: ShellProps) {
     // A Qt-era plugin user's SUPER+SHIFT+E and mailto: default still point
     // at the old plugin; this app takes them over once (Linux only).
     migrateLegacyMailClient();
+    // Pre-triage and the Daily Digest run while the app does (docs/TRIAGE.md).
+    startRunner();
   }
   if (props.updates !== false) checkForUpdatesQuietly();
 
@@ -154,8 +157,14 @@ export function Shell(props: ShellProps) {
       <View class="flex-1 flex-row">
         <View class="flex-1" style={phone() ? { transform: [{ translateX: slide }] } : undefined}>
           <If when={body() === "page"}>
-            <If when={app.navPage().kind === "settings"} else={<AccountSetup />}>
+            <If when={app.navPage().kind === "settings"}>
               <SettingsPage />
+            </If>
+            <If when={app.navPage().kind === "triage"}>
+              <TriagePage />
+            </If>
+            <If when={app.navPage().kind !== "settings" && app.navPage().kind !== "triage"}>
+              <AccountSetup />
             </If>
           </If>
           <If when={body() === "compose"}>

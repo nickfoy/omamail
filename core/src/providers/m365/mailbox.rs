@@ -10,10 +10,12 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
 use futures_util::StreamExt as _;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 
+use super::actions::FollowUp;
 use super::graph::{Fault, Graph, MAX_JSON, Mode, NOT_FOUND, Reply, TOO_LARGE, next_link, url};
 use super::ids;
 use super::model::{self, Folder, MAX_COUNT, Query, ROW_SELECT, Role, Roles, Scope};
@@ -262,15 +264,18 @@ impl Graph {
         &self,
         graph_id: &str,
         read: Option<bool>,
-        flagged: Option<bool>,
+        flag: Option<FollowUp>,
+        categories: Option<&[String]>,
     ) -> Result<(), &'static str> {
         let mut body = serde_json::Map::new();
         if let Some(read) = read {
             body.insert("isRead".into(), json!(read));
         }
-        if let Some(flagged) = flagged {
-            let status = if flagged { "flagged" } else { "notFlagged" };
-            body.insert("flag".into(), json!({"flagStatus": status}));
+        if let Some(flag) = flag {
+            body.insert("flag".into(), flag_body(flag, Utc::now()));
+        }
+        if let Some(categories) = categories {
+            body.insert("categories".into(), json!(categories));
         }
         let url = url(&["me", "messages", graph_id], &[])?;
         let body = Value::Object(body).to_string();
@@ -465,4 +470,20 @@ pub(super) fn unseal(token: &str, query: &Query) -> Result<Cursor, &'static str>
         estimate,
         size,
     })
+}
+
+/// Graph's `followupFlag` for a follow-up. A due date needs a start date no later than it, so the
+/// start is now, or the due date itself when that has passed. Times are given in UTC.
+pub(super) fn flag_body(flag: FollowUp, now: DateTime<Utc>) -> Value {
+    let at = |time: DateTime<Utc>| json!({"dateTime": time.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC"});
+    match flag {
+        FollowUp::Flagged(Some(due)) => json!({
+            "flagStatus": "flagged",
+            "startDateTime": at(now.min(due)),
+            "dueDateTime": at(due),
+        }),
+        FollowUp::Flagged(None) => json!({"flagStatus": "flagged"}),
+        FollowUp::Complete => json!({"flagStatus": "complete"}),
+        FollowUp::NotFlagged => json!({"flagStatus": "notFlagged"}),
+    }
 }

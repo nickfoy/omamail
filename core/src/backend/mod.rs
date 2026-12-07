@@ -210,6 +210,9 @@ impl Session {
         if method.starts_with("m365.") {
             return Box::pin(crate::providers::m365::call(method, params)).await;
         }
+        if method.starts_with("triage.") {
+            return Box::pin(crate::triage::call(method, params)).await;
+        }
         if method.starts_with("imap.") || method == "smtp.send" {
             return Box::pin(crate::providers::imap::call(method, params)).await;
         }

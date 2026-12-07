@@ -3,9 +3,14 @@
 //! rule and login authority. Nothing here changes what Outlook does.
 use super::*;
 
-/// What one sign-in asks for: Graph permissions only, so one device code covers mail and calendar
-/// (Microsoft refuses a code that names two resources). `email` puts the address in the id token.
-pub(crate) const SCOPE: &str = "openid profile email offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite";
+/// What one sign-in asks for: every Graph permission the app registration has been granted
+/// (`.default`), so one device code covers all of them (Microsoft refuses a code that names two
+/// resources), and a permission granted later in Entra reaches the next refresh with no new sign-in.
+/// `email` puts the address in the id token.
+pub(crate) const SCOPE: &str =
+    "openid profile email offline_access https://graph.microsoft.com/.default";
+/// The Graph permissions a grant must hold for mail and calendar to work; others are welcome.
+const REQUIRED: [&str; 3] = ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"];
 const GRAPH: &str = "https://graph.microsoft.com/";
 const ORGANIZATIONS: &str = "organizations";
 /// Both attempts of one login request share this, below the 30 seconds the desktop waits.
@@ -23,7 +28,7 @@ pub(crate) fn client_id(text: &str) -> Option<String> {
     sound.then(|| text.to_ascii_lowercase())
 }
 
-/// Whether `granted` (a token response's `scope`) holds every Graph permission of `SCOPE`. Microsoft
+/// Whether `granted` (a token response's `scope`) holds every permission of `REQUIRED`. Microsoft
 /// writes a permission with or without the resource prefix and in either case.
 pub(crate) fn permissions_granted(granted: &str) -> bool {
     let bare = |scope: &'_ str| {
@@ -32,14 +37,11 @@ pub(crate) fn permissions_granted(granted: &str) -> bool {
             .unwrap_or(scope)
             .to_ascii_lowercase()
     };
-    SCOPE
-        .split_whitespace()
-        .filter_map(|scope| scope.strip_prefix(GRAPH))
-        .all(|asked| {
-            granted
-                .split_whitespace()
-                .any(|scope| bare(scope) == asked.to_ascii_lowercase())
-        })
+    REQUIRED.iter().all(|asked| {
+        granted
+            .split_whitespace()
+            .any(|scope| bare(scope) == asked.to_ascii_lowercase())
+    })
 }
 
 /// The tenant a login request for `address` goes to: the domain after `@` (Microsoft takes a domain
@@ -305,7 +307,14 @@ mod tests {
         let all = "Mail.ReadWrite Mail.Send Calendars.ReadWrite openid profile";
         assert!(permissions_granted(all));
         assert!(permissions_granted(&all.to_uppercase()));
-        assert!(permissions_granted(&SCOPE.replace("openid", "")));
+        assert!(SCOPE.ends_with("https://graph.microsoft.com/.default"));
+        let prefixed = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send \
+                        https://graph.microsoft.com/Calendars.ReadWrite";
+        assert!(permissions_granted(prefixed));
+        // More than mail and calendar is welcome: it is what `.default` brings.
+        assert!(permissions_granted(&format!(
+            "{all} MailboxSettings.ReadWrite Contacts.ReadWrite"
+        )));
         for short in [
             "",
             "openid",

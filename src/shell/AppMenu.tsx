@@ -54,6 +54,10 @@ export function AppMenu(props: AppMenuProps) {
   const rows = (): Row[] => [
     { id: "inbox", label: "Inbox", icon: "inbox", glyph: "inbox", visible: !props.touch, enabled: true, run: () => app.openMailbox("inbox") },
     {
+      id: "triage", label: "Triage", icon: "select", glyph: "check", visible: app.accounts().some((a) => a.provider === "m365"),
+      enabled: true, run: () => app.openPage("triage"),
+    },
+    {
       id: "calendar", label: "Calendar", icon: "calendar", glyph: "calendar", visible: keyReport().calendarAvailable !== false,
       enabled: true, run: () => app.openPage("calendar"),
     },

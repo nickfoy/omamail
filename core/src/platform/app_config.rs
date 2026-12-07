@@ -10,7 +10,7 @@ use std::io::Read;
 use super::{dirs, private_fs};
 
 /// The files the UI may read and write.
-pub const NAMES: &[&str] = &["credentials.json", "window.json", "calendars.json", "analytics.json"];
+pub const NAMES: &[&str] = &["credentials.json", "window.json", "calendars.json", "analytics.json", "triage.json"];
 /// Files the UI may only read: the Omarchy plugin's settings, handed over
 /// once by `omarchy/notice/omamail-app.sh export-settings` for the app to
 /// import on its first launch. Never written from here.
@@ -67,6 +67,13 @@ mod tests {
         assert_eq!(write("plugin-settings.json", "{}"), Err("config_name_refused"));
         assert_eq!(readable("plugin-settings.json"), Ok(()));
         assert_eq!(allowed("plugin-settings.json"), Err("config_name_refused"));
+    }
+
+    #[test]
+    fn triage_settings_may_be_read_and_written() {
+        // Judged by name only: the test reads and writes no real config.
+        assert_eq!(allowed("triage.json"), Ok(()));
+        assert_eq!(readable("triage.json"), Ok(()));
     }
 
     #[test]
