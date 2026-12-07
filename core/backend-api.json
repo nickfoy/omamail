@@ -236,7 +236,11 @@
     "triage.digestVote",
     "triage.orders",
     "triage.business",
-    "triage.trips"
+    "triage.trips",
+    "triage.rebands",
+    "triage.classifier",
+    "triage.setClassifierKey",
+    "triage.clearClassifierKey"
   ],
   "contractCases": [
     {

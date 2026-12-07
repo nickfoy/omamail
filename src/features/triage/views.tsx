@@ -4,7 +4,7 @@
 // would have done, the Digest, and Orders & Receipts.
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { relativeTime } from "../../mail/listModel";
-import { Button, confirmAction, cx, LINE, ListSkeleton, Switch, TEXT, TYPE } from "../../ui";
+import { Button, confirmAction, cx, Input, LINE, ListSkeleton, Switch, TEXT, TYPE } from "../../ui";
 import { reader } from "../reader";
 import {
   orderSections, pretriage, replayAt, STATUS_WORDS,
@@ -28,6 +28,14 @@ function confirmLink(target: string): Promise<boolean> {
 }
 
 // ------------------------------------------------------------------ piles
+
+/** Why a conversation is in its pile, in a phrase: learning's evidence, or where it and OpenAI differ. */
+function rowReason(c: Conversation): string {
+  const s = c.suggestion;
+  if (s?.by !== "openai") return s?.reason ?? "";
+  const learned = c.learned?.decision;
+  return learned && learned !== s.decision ? `OpenAI read it · your history says ${name(learned)}` : "OpenAI read it";
+}
 
 /** Confident suggestions, one row per decision, applied with one press each. */
 export function Piles(props: { accountId: string; piles: Pile[] }) {
@@ -89,8 +97,8 @@ export function Piles(props: { accountId: string; piles: Pile[] }) {
                               <View class="flex-1">
                                 <Text class={TEXT.captionStrong}>{`${who(c().from)} · ${percent(c().suggestion?.confidence)}`}</Text>
                                 <Text class={TEXT.body}>{c().subject || "(no subject)"}</Text>
-                                <If when={(c().suggestion?.reason ?? "") !== ""}>
-                                  <Text class={TEXT.caption}>{c().suggestion!.reason}</Text>
+                                <If when={rowReason(c()) !== ""}>
+                                  <Text class={TEXT.caption}>{rowReason(c())}</Text>
                                 </If>
                               </View>
                               <Button testID={`triage-pile-out-${c().threadId}`} size="small" variant="ghost" label="Not this" onPress={() => triage.unpile(c())} />
@@ -178,6 +186,88 @@ function Threshold(props: { label: string; value: number; min: number; max: numb
       <Button testID={`${props.testID}-down`} size="small" variant="ghost" label="−" disabled={props.value <= props.min} onPress={() => props.onChange(round(Math.max(props.min, props.value - STEP)))} />
       <Text testID={props.testID} class={cx(TEXT.body, "w-10 text-center")}>{percent(props.value)}</Text>
       <Button testID={`${props.testID}-up`} size="small" variant="ghost" label="+" disabled={props.value >= props.max} onPress={() => props.onChange(round(Math.min(props.max, props.value + STEP)))} />
+    </View>
+  );
+}
+
+// ------------------------------------------------------------------ classifier
+
+/** Whether OpenAI reads incoming mail: its key, kept in the system keyring, and how it is going. */
+export function Classifier() {
+  const status = () => pretriage.classifier();
+  const key = signal("");
+  const busy = signal(false);
+  const problem = signal("");
+  const save = async () => {
+    if (key().trim() === "" || busy()) return;
+    busy.set(true);
+    problem.set("");
+    const error = await pretriage.saveClassifierKey(key());
+    busy.set(false);
+    if (error) problem.set(error);
+    else key.set("");
+  };
+  const remove = async () => {
+    const sure = await confirmAction({
+      title: "Stop reading mail with OpenAI?",
+      description: "The key is removed from this computer's keyring. Suggestions come from your history alone.",
+      actionLabel: "Remove key",
+    });
+    if (sure) await pretriage.clearClassifierKey();
+  };
+  return (
+    <View testID="triage-classifier" class="gap-2">
+      <Text class={TEXT.title}>Reading mail with OpenAI</Text>
+      <Text class={TEXT.caption}>
+        Each new conversation's sender, subject and first 2,000 characters go to OpenAI's Decisions API once, to
+        suggest its decision and pile. Nothing is filed on OpenAI's word alone: automatic filing also needs your
+        history to agree. About $0.0001 a conversation, billed to your OpenAI project.
+      </Text>
+      <If when={status().state === "ready" && status().configured}>
+        <View class="flex-row items-center gap-3">
+          <Text testID="triage-classifier-on" class={cx(TEXT.body, "flex-1")}>
+            {`On · ${status().model} · ${status().classified} read since Omamail started`}
+          </Text>
+          <Button testID="triage-classifier-remove" variant="ghost" label="Remove key" onPress={() => void remove()} />
+        </View>
+        <If when={!!status().error}>
+          <Text testID="triage-classifier-error" class={cx(TYPE.sm, TEXT.danger)}>{status().error ?? ""}</Text>
+        </If>
+      </If>
+      <If when={status().state === "ready" && !status().configured}>
+        <View class="flex-row items-center gap-3">
+          <View class="flex-1">
+            <Input
+              testID="triage-classifier-key"
+              value={key()}
+              masked
+              invalid={problem() !== ""}
+              disabled={busy()}
+              placeholder="OpenAI API key (sk-…)"
+              accessibilityLabel="OpenAI API key"
+              onChange={(e) => key.set(e.value)}
+              onSubmit={() => void save()}
+            />
+          </View>
+          <Button
+            testID="triage-classifier-save"
+            variant="primary"
+            label={busy() ? "Checking…" : "Check and save"}
+            disabled={busy() || key().trim() === ""}
+            onPress={() => void save()}
+          />
+        </View>
+        <Text class={TEXT.caption}>The key is checked with one small request, then kept in this computer's keyring, never in a file.</Text>
+        <If when={problem() !== ""}>
+          <Text testID="triage-classifier-problem" class={cx(TYPE.sm, TEXT.danger)}>{problem()}</Text>
+        </If>
+      </If>
+      <If when={status().state === "loading" || status().state === "idle"}>
+        <ListSkeleton testID="triage-classifier-loading" />
+      </If>
+      <If when={status().state === "error"}>
+        <Text class={TEXT.caption}>Whether OpenAI is set up could not be read.</Text>
+      </If>
     </View>
   );
 }

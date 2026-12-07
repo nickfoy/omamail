@@ -18,7 +18,7 @@ import {
 } from "./store";
 
 import { pretriage, type TriageView } from "./pretriage";
-import { AutoTriaged, Automation, Digest, Orders, Piles } from "./views";
+import { AutoTriaged, Automation, Classifier, Digest, Orders, Piles } from "./views";
 
 export { triage } from "./store";
 export { startRunner } from "./pretriage";
@@ -380,7 +380,7 @@ function Decisions(props: { conversation: Conversation; deadlines: Deadline[] })
         </View>
       </If>
       <If when={row() === "decide" && suggestion() !== null}>
-        <Text testID="triage-suggested" class={cx(TEXT.caption, "pb-2")}>{suggestionLine(suggestion()!)}</Text>
+        <Text testID="triage-suggested" class={cx(TEXT.caption, "pb-2")}>{suggestionLine(suggestion()!, props.conversation.learned)}</Text>
       </If>
       <If when={row() === "decide"}>
         <View testID="triage-decisions" class="flex-row flex-wrap items-center gap-2">
@@ -477,9 +477,21 @@ const DECISION_NAMES: Record<string, string> = {
   act: "Act", bill: "Bill", watch: "Watch", travel: "Travel",
 };
 
-/** "Suggested: Noise · 94% · 14 of 15 from this sender went unread or to Noise". */
-export function suggestionLine(s: Suggestion): string {
+/**
+ * "Suggested: Noise · 94% · 14 of 15 from this sender went unread or to Noise", or, once OpenAI
+ * has read it, "OpenAI suggests: Orders · 93% · your history says Noise".
+ */
+export function suggestionLine(s: Suggestion, learned?: Suggestion | null): string {
   const name = DECISION_NAMES[s.decision] ?? s.decision;
+  if (s.by === "openai") {
+    const history = !learned?.decision
+      ? ""
+      : learned.decision === s.decision
+        ? "your history agrees"
+        : `your history says ${DECISION_NAMES[learned.decision] ?? learned.decision}`;
+    const sure = s.confidence === null ? "" : `${Math.round(s.confidence * 100)}%`;
+    return ["OpenAI suggests: " + name, sure, history].filter((p) => p !== "").join(" · ");
+  }
   if (s.by === "claude") return ["Claude suggests: " + name, s.reason].filter((p) => p !== "").join(" · ");
   const sure = s.confidence === null ? "" : `${Math.round(s.confidence * 100)}%`;
   return ["Suggested: " + name, sure, s.reason].filter((p) => p !== "").join(" · ");
@@ -650,6 +662,8 @@ function RulesPane() {
   return (
     <Scroll testID="triage-rules" class="flex-1">
       <View class="px-6 py-4 gap-3">
+        <Classifier />
+        <View class="pt-4" />
         <Automation />
         <View class="pt-4" />
         <ClientsSection />
@@ -717,6 +731,16 @@ function Body() {
           title="Nothing waits here"
           description="Every conversation in this Inbox has a decision."
         />
+      </If>
+      <If when={q().state === "ready" && (q().reading ?? 0) > 0 && !q().classifierError}>
+        <Text testID="triage-reading" class={cx(TEXT.caption, "px-6 pt-3")}>
+          {`OpenAI is reading ${q().reading} conversation${q().reading === 1 ? "" : "s"}. Until it has, they wait in Needs you; piles fill in as it goes.`}
+        </Text>
+      </If>
+      <If when={q().state === "ready" && !!q().classifierError}>
+        <Text testID="triage-reading-error" class={cx(TYPE.sm, TEXT.danger, "px-6 pt-3")}>
+          {`OpenAI could not read new mail: ${q().classifierError}. Suggestions come from your history until it can.`}
+        </Text>
       </If>
       <If when={q().state === "ready" && triage.screening(triage.accountId()).length > 0}>
         <Screener accountId={triage.accountId()} waiting={triage.screening(triage.accountId())} />

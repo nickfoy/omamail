@@ -234,6 +234,10 @@ pub const ALL: &[&str] = &[
     "triage.orders",
     "triage.business",
     "triage.trips",
+    "triage.rebands",
+    "triage.classifier",
+    "triage.setClassifierKey",
+    "triage.clearClassifierKey",
 ];
 
 pub fn available() -> Vec<&'static str> {

@@ -184,7 +184,47 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
         _ => return Err(INVALID),
     };
     let (summaries, complete) = inbox(account).await?;
+    // OpenAI reads what it has not yet, behind the answer; `rebands` brings its verdicts in.
+    let unread = conversations(&summaries, false);
+    let owner = account.to_owned();
+    tokio::spawn(async move { super::classify::ensure(&owner, &unread).await });
     build(account, &summaries, complete, oldest_first, priority)
+}
+
+/// The last Inbox listing of each mailbox, for `rebands`.
+static LISTED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (Vec<Value>, bool)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// `rebands {accountId}`: each conversation of the last listing's suggestion and band again, now
+/// that OpenAI may have read more of them, without listing the Inbox again.
+pub(super) fn rebands(params: &Value) -> Result<Value, &'static str> {
+    let map = only(params, &["accountId"])?;
+    let account = account(&map)?;
+    let Some((summaries, complete)) = LISTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(account)
+        .cloned()
+    else {
+        return Ok(json!({"conversations": [], "reading": 0, "classifierError": null}));
+    };
+    let answer = build(account, &summaries, complete, false, false)?;
+    let list: Vec<Value> = answer["conversations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            json!({
+                "threadId": c["threadId"], "suggestion": c["suggestion"],
+                "learned": c["learned"], "band": c["band"], "reading": c["reading"],
+            })
+        })
+        .collect();
+    Ok(json!({
+        "conversations": list,
+        "reading": answer["reading"],
+        "classifierError": answer["classifierError"],
+    }))
 }
 
 /// Every message in a mailbox's Inbox, newest first, as far as one listing goes; their header
@@ -222,6 +262,10 @@ pub(super) async fn inbox(account: &str) -> Result<(Vec<Value>, bool), &'static 
     }
     let copies: Vec<_> = summaries.iter().filter_map(message).collect();
     Store::open()?.put_messages(account, "inbox", &copies)?;
+    LISTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(account.to_owned(), (summaries.clone(), complete));
     Ok((summaries, complete))
 }
 
@@ -263,6 +307,7 @@ pub(super) fn build(
     } else {
         None
     };
+    let reading_on = super::classify::configured();
     let (mut list, ruled): (Vec<Value>, Vec<Value>) = conversations(summaries, oldest_first)
         .into_iter()
         .map(|mut c| {
@@ -291,6 +336,21 @@ pub(super) fn build(
                     .suggest(account, &sender, &to, &cc, &subject, client)
                     .unwrap_or(Value::Null);
             }
+            // OpenAI's reading of the text, when there is one, is the suggestion; learning's
+            // stays beside it as `learned`.
+            let latest = c["latestId"].as_str().unwrap_or_default().to_owned();
+            if let Some(read) = super::classify::of(account, &latest) {
+                c["learned"] = c["suggestion"].take();
+                c["suggestion"] = json!({
+                    "decision": read.decision,
+                    "confidence": read.probability,
+                    "score": 0,
+                    "reason": "",
+                    "by": "openai",
+                });
+            } else if reading_on {
+                c["reading"] = json!(true);
+            }
             c["screen"] = json!(
                 !client
                     && known
@@ -305,8 +365,11 @@ pub(super) fn build(
     if priority {
         prioritize(&mut list);
     }
+    let reading = list.iter().filter(|c| c["reading"] == true).count();
     Ok(json!({
         "total": list.len(),
+        "reading": reading,
+        "classifierError": super::classify::error(),
         "complete": complete,
         "conversations": list,
         "ruled": ruled,

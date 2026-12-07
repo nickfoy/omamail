@@ -30,6 +30,8 @@ type Options = {
   suggest?: number;
   /** Conversations 2 and 4 wait in the Noise pile. */
   piles?: boolean;
+  /** OpenAI read conversation 1 as an order; conversation 3 is still being read. */
+  openai?: boolean;
 };
 
 const PILED = { decision: "noise", confidence: 0.85, score: 0.9, reason: "9 of 10 from this sender went unread or to Noise" };
@@ -46,6 +48,7 @@ const DIGEST = {
 };
 
 function backend(calls: { method: string; params: any }[], options: Options = {}) {
+  let keyed = false;
   return {
     "omamail-native": {
       "Backend.request": (method: string, params: any) => {
@@ -59,13 +62,18 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
                   suggestion: options.suggest === undefined ? null
                     : { decision: "noise", confidence: options.suggest, score: 0.99, reason: "14 of 15 from this sender went unread or to Noise" } },
                 { ...conversation(2, ["b1"]), ...(options.piles ? { band: "pile", suggestion: PILED } : {}) },
-                { ...conversation(3, ["c1"]), screen: options.screen === true },
+                { ...conversation(3, ["c1"]), screen: options.screen === true, ...(options.openai ? { reading: true } : {}) },
                 ...(options.piles ? [{ ...conversation(4, ["d1"]), band: "pile", suggestion: PILED }] : [])]
               : [];
             const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
               ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
               : [];
-            return { result: { total: list.length, complete: true, conversations: list, ruled, deadlines: DEADLINES } };
+            if (options.openai && list.length > 0) {
+              list[0] = { ...list[0], suggestion: { decision: "order", confidence: 0.93, score: 0, reason: "", by: "openai" },
+                learned: { decision: "noise", confidence: 0.8, score: 0.9, reason: "8 of 10 went unread" } };
+            }
+            const reading = list.filter((c: any) => c.reading === true).length;
+            return { result: { total: list.length, complete: true, conversations: list, ruled, deadlines: DEADLINES, reading, classifierError: null } };
           }
           case "triage.decide":
             return { result: { decisionIds: params.ids.map((_: string, i: number) => 10 + i), succeededIds: params.ids, failedIds: [], error: null } };
@@ -131,6 +139,14 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: { rules: [{ pattern: "@shop.example", rule: "order" }] } };
           case "public.unsubscribe":
             return { result: { status: 200 } };
+          case "triage.classifier":
+            return { result: { configured: keyed, model: "gpt-6-luna", classified: keyed ? 12 : 0, reading: 0, error: null } };
+          case "triage.setClassifierKey":
+            if (params.key === "sk-refused-key-000000000") return { result: { saved: false, error: "OpenAI refused the key" } };
+            keyed = true;
+            return { result: { saved: true, error: null } };
+          case "triage.rebands":
+            return { result: { conversations: [], reading: 0, classifierError: null } };
           case "triage.automation":
             return { result: { days: 30, decisions: [
               { decision: "noise", automatic: false, autoAt: 0.92, pileAt: 0.7, paused: false, week: { filed: 0, undone: 0 }, replay: REPLAY },
@@ -612,4 +628,30 @@ test("triage groups a pile's review by sender domain, and accepts one domain at 
   await app.waitFor("id:triage-piles");
   await settle();
   expect(calls.filter((c) => c.method === "triage.undo").length).toBe(2);
+});
+
+test("OpenAI's reading is the suggestion, beside what your history says, and unread conversations are named", async () => {
+  const { app } = await start({ openai: true });
+  await app.waitFor("text:OpenAI suggests: Orders · 93% · your history says Noise");
+  expect(app.shows("id:triage-reading")).toBe(true);
+  await app.waitFor("text:OpenAI is reading 1 conversation. Until it has, they wait in Needs you; piles fill in as it goes.");
+});
+
+test("an OpenAI key is checked before it is kept, and a refused one says why", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-settings");
+  await app.waitFor("id:triage-classifier-key");
+  await app.type("id:triage-classifier-key", "sk-refused-key-000000000");
+  await app.press("id:triage-classifier-save");
+  await app.waitFor("text:OpenAI refused the key");
+  expect(app.shows("id:triage-classifier-on")).toBe(false);
+  // A refused key stays in the field to be corrected.
+  await app.clear("id:triage-classifier-key");
+  await app.type("id:triage-classifier-key", "sk-proj-good-key-0000000");
+  await app.press("id:triage-classifier-save");
+  await app.waitFor("text:On · gpt-6-luna · 12 read since Omamail started");
+  expect(calls.filter((c) => c.method === "triage.setClassifierKey").map((c) => c.params.key))
+    .toEqual(["sk-refused-key-000000000", "sk-proj-good-key-0000000"]);
+  // The key is never written to a settings file.
+  expect(calls.some((c) => c.method === "Backend.writeConfig" && String(c.params.text).includes("sk-"))).toBe(false);
 });

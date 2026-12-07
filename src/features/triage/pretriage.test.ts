@@ -49,3 +49,18 @@ test("a pile groups by sender domain, biggest first", async () => {
   const groups = byDomain([c("1", "a@x.com"), c("2", "B@Y.com"), c("3", "c@y.com"), c("4", "")]);
   expect(groups.map((g) => [g.domain, g.conversations.length])).toEqual([["y.com", 2], ["(no address)", 1], ["x.com", 1]]);
 });
+
+test("OpenAI's verdicts change suggestions and bands in place, but the conversation in front stays put", async () => {
+  const { applyRebands } = await import("./store");
+  const c = (n: number) => ({ threadId: `t${n}`, ids: [`m${n}`], latestId: `m${n}`, subject: "", snippet: "", from: {}, date: null, count: 1, unread: true, band: "you" as const, reading: true });
+  const q = { state: "ready" as const, error: "", conversations: [c(1), c(2), c(3)], complete: true, deadlines: [], at: 0 };
+  const read = { decision: "order", confidence: 0.93, score: 0, reason: "", by: "openai" as const };
+  const next = applyRebands(q, [
+    { threadId: "t1", suggestion: read, learned: null, band: "pile", reading: false },
+    { threadId: "t2", suggestion: read, learned: null, band: "pile", reading: false },
+  ]);
+  expect(next.map((x) => x.band)).toEqual(["you", "pile", "you"]);
+  expect(next.map((x) => x.reading)).toEqual([false, false, true]);
+  expect(next[0].suggestion?.by).toBe("openai");
+  expect(next.map((x) => x.threadId)).toEqual(["t1", "t2", "t3"]);
+});

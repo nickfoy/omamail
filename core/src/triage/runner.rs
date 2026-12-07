@@ -35,6 +35,8 @@ pub(super) async fn run(params: &Value) -> Result<Value, &'static str> {
         .ok_or(INVALID)?
         .to_owned();
     let (summaries, complete) = super::queue::inbox(&account).await?;
+    // New mail is read by OpenAI before anything is piled or filed.
+    super::classify::ensure(&account, &super::queue::conversations(&summaries, false)).await;
     let answer = super::queue::build(&account, &summaries, complete, false, true)?;
     let mut filed: Vec<Value> = Vec::new();
 

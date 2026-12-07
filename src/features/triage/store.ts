@@ -60,8 +60,15 @@ export interface Conversation {
   client?: boolean;
   /** The newest sender is new: never corresponded with, no rule. */
   screen?: boolean;
-  /** What learning suggests: `confidence` is measured, null until there is enough history. */
+  /**
+   * The suggestion: OpenAI's reading of the text when it has read it (`by: "openai"`), else
+   * learning's, whose `confidence` is measured and null until there is enough history.
+   */
   suggestion?: Suggestion | null;
+  /** Learning's own suggestion, beside OpenAI's. */
+  learned?: Suggestion | null;
+  /** OpenAI has not read it yet: it waits for you rather than pile on learning's word. */
+  reading?: boolean;
   /** Pre-triage: filed without you (`auto`), waiting in its pile, or one at a time. */
   band?: "auto" | "pile" | "you";
   /** A problem that always reaches you: "Travel cancelled", "Delivery problem", ... */
@@ -99,8 +106,8 @@ export interface Suggestion {
   score: number;
   /** The evidence, in a phrase: "you replied to 6 of 8 from this sender". */
   reason: string;
-  /** Where it came from: learning, or Claude when learning was unsure. */
-  by?: "model" | "claude";
+  /** Where it came from: OpenAI reading the text, learning, or Claude when learning was unsure. */
+  by?: "openai" | "model" | "claude";
 }
 
 /** A domain history says may be a client. */
@@ -165,6 +172,9 @@ export interface Queue {
   deadlines: Deadline[];
   /** Where this mailbox's run stands: the conversation in front. */
   at: number;
+  /** Conversations OpenAI is still reading, and why it stopped, if it did. */
+  reading?: number;
+  classifierError?: string | null;
 }
 
 /** What a sent reply leaves behind: a date to chase them by, or to deliver by. */
@@ -296,6 +306,7 @@ async function load(accountId: string) {
   try {
     const answer = await call<{
       conversations: Conversation[]; ruled?: (Conversation & { rule: Rule })[]; complete: boolean; deadlines: Deadline[];
+      reading?: number; classifierError?: string | null;
     }>("triage.queue", { accountId, order: untracked(() => orderSignal()) });
     void fileByRules(accountId, answer.ruled ?? []);
     patch(accountId, {
@@ -304,10 +315,68 @@ async function load(accountId: string) {
       complete: answer.complete !== false,
       deadlines: answer.deadlines ?? [],
       at: 0,
+      reading: answer.reading ?? 0,
+      classifierError: answer.classifierError ?? null,
     });
+    if ((answer.reading ?? 0) > 0) watchReading(accountId);
   } catch (error) {
     patch(accountId, { state: "error", error: message(error) });
   }
+}
+
+const REBAND_MS = 6_000;
+/** About five minutes of asking, then the next queue read picks up the rest. */
+const REBAND_TRIES = 50;
+const rebanding = new Set<string>();
+
+/** Field by field, what OpenAI's reading changes of a listed conversation. */
+export interface Reband {
+  threadId: string;
+  suggestion?: Suggestion | null;
+  learned?: Suggestion | null;
+  band?: Conversation["band"];
+  reading?: boolean;
+}
+
+/** The queue with new suggestions and bands, in place: nothing moves and the one in front stays. */
+export function applyRebands(q: Queue, updates: Reband[]): Conversation[] {
+  const byThread = new Map(updates.map((u) => [u.threadId, u]));
+  const front = q.conversations[q.at]?.threadId;
+  return q.conversations.map((c) => {
+    const u = byThread.get(c.threadId);
+    if (!u) return c;
+    const next = { ...c, suggestion: u.suggestion ?? null, learned: u.learned ?? null, reading: u.reading === true };
+    // The conversation in front stays where it is, in Needs you.
+    return c.threadId === front ? next : { ...next, band: u.band ?? c.band };
+  });
+}
+
+/** While OpenAI reads a mailbox's conversations, brings its verdicts in as they come. */
+function watchReading(accountId: string) {
+  if (rebanding.has(accountId)) return;
+  rebanding.add(accountId);
+  void (async () => {
+    try {
+      for (let i = 0; i < REBAND_TRIES; i++) {
+        await new Promise((resolve) => setTimeout(resolve, REBAND_MS));
+        const answer = await call<{ conversations: Reband[]; reading: number; classifierError: string | null }>(
+          "triage.rebands", { accountId },
+        );
+        const q = untracked(() => queueOf(accountId));
+        if (q.state !== "ready") return;
+        patch(accountId, {
+          conversations: applyRebands(q, answer.conversations ?? []),
+          reading: answer.reading ?? 0,
+          classifierError: answer.classifierError ?? null,
+        });
+        if ((answer.reading ?? 0) === 0 || answer.classifierError) return;
+      }
+    } catch {
+      // The next queue read tries again.
+    } finally {
+      rebanding.delete(accountId);
+    }
+  })();
 }
 
 /** Files what the sender rules decide, one conversation at a time, behind the queue. */
@@ -473,6 +542,8 @@ export const triage = {
   open(accountId: string) {
     accountIdSignal.set(accountId);
   },
+  /** Reads a mailbox's queue again. */
+  reload: (accountId: string) => load(accountId),
   setOrder(order: Order) {
     if (untracked(() => orderSignal()) === order) return;
     orderSignal.set(order);
@@ -793,6 +864,7 @@ export const triage = {
    */
   suggested(conversation: Conversation): Suggestion | null {
     const own = conversation.suggestion ?? null;
+    if (own?.by === "openai") return own;
     if (own && (own.confidence ?? 0) >= SURE) return { ...own, by: "model" };
     const brief = briefOf(accountIdSignal(), conversation.threadId)?.brief;
     if (brief && brief.decision) {
@@ -815,7 +887,7 @@ export const triage = {
       subject: conversation.subject,
       from,
       body,
-      history: conversation.suggestion?.reason ?? "",
+      history: (conversation.learned ?? conversation.suggestion)?.reason ?? "",
       earlier: earlier.map((m) => {
         const who = m.folder === "sent" ? "Owner" : m.from?.name || m.from?.email || "Someone";
         return `${who}, ${m.date ?? ""}: ${m.snippet}`;

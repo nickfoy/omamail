@@ -451,7 +451,7 @@ fn clip(text: &str, limit: usize) -> String {
 }
 
 /// The text and markup of one message, read from the mailbox.
-async fn read(account: &str, id: &str) -> Result<(String, String), &'static str> {
+pub(super) async fn read(account: &str, id: &str) -> Result<(String, String), &'static str> {
     let full = crate::providers::m365::call(
         "m365.read",
         &json!({"accountId": account, "id": id, "full": true}),

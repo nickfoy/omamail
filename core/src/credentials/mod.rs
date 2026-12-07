@@ -25,12 +25,21 @@ use windows as platform;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CredentialKind {
-    GoogleRefreshToken { client_id: String },
-    OutlookRefreshToken { client_id: String },
+    GoogleRefreshToken {
+        client_id: String,
+    },
+    OutlookRefreshToken {
+        client_id: String,
+    },
     ImapPassword,
     JmapSecret,
-    M365RefreshToken { client_id: String },
+    M365RefreshToken {
+        client_id: String,
+    },
     CalendarPassword,
+    /// The OpenAI API key triage classifies mail with. Only the backend reads it: it is not one
+    /// of the kinds the credentials RPC serves.
+    OpenAiKey,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +167,7 @@ impl CredentialKey {
             CredentialKind::JmapSecret => ("jmap", "jmap-secret"),
             CredentialKind::M365RefreshToken { .. } => ("m365", "m365-refresh-token"),
             CredentialKind::CalendarPassword => ("caldav", "calendar-password"),
+            CredentialKind::OpenAiKey => ("openai", "openai-api-key"),
         };
         if self.provider != provider {
             return Err(Error::InvalidKey);
@@ -166,7 +176,7 @@ impl CredentialKey {
             ("service".into(), "omamail".into()),
             ("kind".into(), kind.into()),
         ]);
-        if provider == "caldav" {
+        if provider == "caldav" || provider == "openai" {
             attrs.insert("source".into(), self.account_id.clone());
         } else {
             if self.account_id.chars().any(char::is_whitespace)

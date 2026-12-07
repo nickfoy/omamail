@@ -2,6 +2,7 @@
 //! Kept in its own directory so the fork stays easy to rebase on upstream.
 
 mod auto;
+mod classify;
 mod digest;
 mod history;
 mod kinds;
@@ -39,6 +40,10 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.orders" => kinds::orders(params),
         "triage.business" => kinds::business(params),
         "triage.trips" => kinds::trips(params),
+        "triage.rebands" => queue::rebands(params),
+        "triage.classifier" => Box::pin(classify::classifier(params)).await,
+        "triage.setClassifierKey" => Box::pin(classify::set_key(params)).await,
+        "triage.clearClassifierKey" => Box::pin(classify::clear_key(params)).await,
         _ => Err("method_not_found"),
     }
 }

@@ -87,7 +87,12 @@ impl Bands {
     /// A queued conversation's band: `auto`, `pile` or `you`. `never` says its sender is marked
     /// *Never automate*.
     pub(super) fn band(&self, c: &Value, never: bool) -> &'static str {
-        if c["screen"] == true || c["watched"] == true || !c["exception"].is_null() {
+        // Still being read by OpenAI: nothing is piled or filed on learning's word alone.
+        if c["screen"] == true
+            || c["watched"] == true
+            || !c["exception"].is_null()
+            || c["reading"] == true
+        {
             return "you";
         }
         let suggestion = &c["suggestion"];
@@ -105,7 +110,10 @@ impl Bands {
             return "you";
         }
         let week = self.week.get(decision).copied().unwrap_or_default();
+        // OpenAI files nothing on its own: learning from your own decisions must agree.
+        let agreed = suggestion["by"] != "openai" || c["learned"]["decision"] == decision;
         if setting.automatic
+            && agreed
             && confidence >= setting.auto_at
             && !paused(setting, week)
             && !never
@@ -284,6 +292,21 @@ mod tests {
         assert_eq!(on.band(&order, false), "you");
         let unmeasured = json!({"suggestion": {"decision": "noise", "confidence": null}});
         assert_eq!(on.band(&unmeasured, false), "you");
+    }
+
+    #[test]
+    fn openai_piles_on_its_own_but_files_automatically_only_when_learning_agrees() {
+        let on = bands(true, (0, 0));
+        let mut read = conversation("order", 0.97);
+        read["suggestion"]["by"] = json!("openai");
+        read["learned"] = json!({"decision": "noise", "confidence": 0.95});
+        assert_eq!(on.band(&read, false), "pile");
+        read["learned"]["decision"] = json!("order");
+        assert_eq!(on.band(&read, false), "auto");
+        // Not read yet: it waits for you rather than pile on learning's word.
+        let mut reading = conversation("noise", 0.99);
+        reading["reading"] = json!(true);
+        assert_eq!(on.band(&reading, false), "you");
     }
 
     #[test]

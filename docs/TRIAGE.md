@@ -555,6 +555,35 @@ Not yet: Watch's two-line AI update in the notification (the snippet is shown),
 Watch ending after 30 quiet days, the morning delivery notification, Digest
 *Save* to Hermes (phase 7), and the Digest's unsubscribe suggestions.
 
+### Classifier (OpenAI Decisions API, built)
+
+Learning counts headers (sender, domain, your place, subject words) and never
+reads the text, so it cannot tell an order from a promotion from the same shop.
+With an OpenAI API key, each new conversation's newest message is read once by
+the Decisions API (`POST /v1/decisions`, `gpt-6-luna`):
+
+- What is sent: the sender, whether you are in To or Cc, whether the sender is a
+  client, the subject and the first 2,000 characters of the text. One `choice`
+  question over the 11 decisions; the answer is a decision with a probability.
+- Its answer is the suggestion (`by: "openai"`), and learning's stays beside it
+  (`learned`): "OpenAI suggests: Orders · 93% · your history says Noise".
+- Piles follow it. Automatic filing needs learning to agree as well: nothing is
+  filed on OpenAI's word alone. A conversation not yet read waits in Needs you
+  rather than pile on learning's word; the queue says how many are being read,
+  and `triage.rebands` brings verdicts in without moving the one in front.
+- The runner reads new mail before it piles or files; opening Triage starts
+  reading behind the queue.
+- Verdicts are kept in memory only (a restart reads the Inbox again, about
+  $0.0001 a message), so no schema change was needed.
+- The key is checked with one small request, then kept in the system keyring
+  (`CredentialKind::OpenAiKey`); only the backend reads it.
+- Without a key, or when OpenAI fails, learning suggests alone, as before, and
+  the queue says why.
+- Not yet: OpenAI's probabilities are its own estimate, not measured on your
+  decisions, so the thresholds' replay still describes learning. Each decision
+  you take already keeps the suggestion it was shown, so they can be measured
+  once there is enough.
+
 ## Daily Digest
 
 R18. Newsletters, AI news and other reading go to one Digest you read at the end
@@ -900,7 +929,8 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
 The store (decisions, rules, ledger, style model, client list) stays on this
 machine. AI work sends conversation content to the AI provider Omamail is set
 to use, as the existing assistant does; delegated work sends the conversation to
-Hermes. A setting can restrict AI work per mailbox.
+Hermes. With a key set, each new conversation's sender, subject and first 2,000
+characters also go to OpenAI's Decisions API (see "Classifier"). A setting can restrict AI work per mailbox.
 
 ## Phases
 
@@ -924,6 +954,10 @@ what makes piles and automation useful within days rather than weeks.
 
 ## Decisions taken
 
+- 2026-12-06: Incoming mail and piles are classified by OpenAI's Decisions API
+  when a key is set; Claude keeps the writing (TLDRs, replies, Digest);
+  learning stays as the instant fallback and must agree before anything is
+  filed automatically.
 - 2026-12-05: Act and Watch keep the conversation in the Inbox with a category
   (Act also gets the follow-up flag); views are built from categories and flags.
 - 2026-12-05: Queue per mailbox with one-click switching; Priority by default

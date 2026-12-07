@@ -59,6 +59,26 @@ const automationSignal = signal<{ state: "idle" | "loading" | "ready" | "error";
   state: "idle", days: 30, list: [],
 });
 
+/** Whether OpenAI reads incoming mail, and how it is going. The key itself never comes back. */
+export interface ClassifierStatus {
+  state: "idle" | "loading" | "ready" | "error";
+  configured: boolean;
+  model: string;
+  classified: number;
+  error: string | null;
+}
+const classifierSignal = signal<ClassifierStatus>({ state: "idle", configured: false, model: "", classified: 0, error: null });
+
+async function loadClassifier() {
+  classifierSignal.set({ ...untracked(() => classifierSignal()), state: "loading" });
+  try {
+    const answer = await call<Omit<ClassifierStatus, "state">>("triage.classifier", {});
+    classifierSignal.set({ state: "ready", configured: answer.configured === true, model: answer.model ?? "", classified: answer.classified ?? 0, error: answer.error ?? null });
+  } catch {
+    classifierSignal.set({ ...untracked(() => classifierSignal()), state: "error" });
+  }
+}
+
 async function loadAutomation() {
   automationSignal.set({ ...untracked(() => automationSignal()), state: "loading" });
   try {
@@ -464,6 +484,35 @@ export const pretriage = {
       toast({ kind: "error", title: "The setting was not saved", description: error instanceof Error ? error.message : "" });
       await loadAutomation();
     }
+  },
+
+  classifier() {
+    const found = classifierSignal();
+    if (found.state === "idle") untracked(() => void loadClassifier());
+    return found;
+  },
+  refreshClassifier: () => void loadClassifier(),
+  /** Checks the key with OpenAI, then keeps it in the system keyring; answers why not, if it was not kept. */
+  async saveClassifierKey(key: string): Promise<string | null> {
+    try {
+      const answer = await call<{ saved: boolean; error: string | null }>("triage.setClassifierKey", { key: key.trim() });
+      await loadClassifier();
+      if (!answer.saved) return answer.error ?? "OpenAI did not accept the key";
+      // Mail already listed is read now, not at the next pass.
+      for (const account of triageAccounts(untracked(() => app.accounts()))) void triage.reload(account.id);
+      return null;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      return code === "classifier_key_invalid" ? "That does not look like an OpenAI API key (it starts with sk-)" : code || "The key was not saved";
+    }
+  },
+  async clearClassifierKey() {
+    try {
+      await call("triage.clearClassifierKey", {});
+    } catch (error) {
+      toast({ kind: "error", title: "The key was not removed", description: error instanceof Error ? error.message : "" });
+    }
+    await loadClassifier();
   },
 
   filed() {
