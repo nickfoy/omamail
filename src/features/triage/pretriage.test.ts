@@ -64,3 +64,28 @@ test("OpenAI's verdicts change suggestions and bands in place, but the conversat
   expect(next[0].suggestion?.by).toBe("openai");
   expect(next.map((x) => x.threadId)).toEqual(["t1", "t2", "t3"]);
 });
+
+test("decisions reach Outlook two at a time per mailbox, in order, and a failure frees its place", async () => {
+  const { lanes } = await import("./store");
+  const run = lanes(2);
+  const started: string[] = [];
+  const finish: Record<string, (ok: boolean) => void> = {};
+  const job = (name: string) => () => {
+    started.push(name);
+    return new Promise<string>((resolve, reject) => { finish[name] = (ok) => (ok ? resolve(name) : reject(new Error(name))); });
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const a = run("m1", job("a"));
+  const b = run("m1", job("b"));
+  const c = run("m1", job("c"));
+  const other = run("m2", job("x"));
+  await settle();
+  // A second mailbox is not held up by the first.
+  expect(started).toEqual(["a", "b", "x"]);
+  finish.a(false);
+  expect(await a.then(() => "kept", (e: Error) => e.message)).toBe("a");
+  await settle();
+  expect(started).toEqual(["a", "b", "x", "c"]);
+  finish.b(true); finish.c(true); finish.x(true);
+  expect(await Promise.all([b, c, other])).toEqual(["b", "c", "x"]);
+});

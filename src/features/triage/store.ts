@@ -339,6 +339,32 @@ export interface Reband {
 }
 
 /** The queue with new suggestions and bands, in place: nothing moves and the one in front stays. */
+/**
+ * Runs work at most `n` at a time per key, in the order it was asked for. Outlook takes a few
+ * requests at a time per mailbox and each decision has its own deadline: a pile sent all at once
+ * left its last decisions waiting until they timed out (`m365_timeout`).
+ */
+export function lanes(n: number) {
+  const running = new Map<string, number>();
+  const waiting = new Map<string, (() => void)[]>();
+  return function run<T>(key: string, work: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const start = () => {
+        running.set(key, (running.get(key) ?? 0) + 1);
+        Promise.resolve().then(work).then(resolve, reject).finally(() => {
+          running.set(key, (running.get(key) ?? 1) - 1);
+          waiting.get(key)?.shift()?.();
+        });
+      };
+      if ((running.get(key) ?? 0) < n) start();
+      else waiting.set(key, [...(waiting.get(key) ?? []), start]);
+    });
+  };
+}
+
+/** Decisions and undos reach Outlook two at a time per mailbox. */
+const outlook = lanes(2);
+
 export function applyRebands(q: Queue, updates: Reband[]): Conversation[] {
   const byThread = new Map(updates.map((u) => [u.threadId, u]));
   const front = q.conversations[q.at]?.threadId;
@@ -475,10 +501,10 @@ function decideOn(
   const at = Math.max(0, q.conversations.findIndex((c) => c.threadId === conversation.threadId));
   // What was suggested goes with what you chose: that is how suggestions are measured.
   const shown = untracked(() => triage.suggested(conversation));
-  const request = call<{ decisionIds: number[]; failedIds: string[]; error?: string | null }>("triage.decide", {
+  const request = outlook(accountId, () => call<{ decisionIds: number[]; failedIds: string[]; error?: string | null }>("triage.decide", {
     accountId, threadId: conversation.threadId, ids: conversation.ids, decision, ...(due ? { due } : {}),
     ...(shown ? { suggested: shown.decision, confidence: shown.confidence } : {}),
-  });
+  }));
   const step: Step = {
     accountId, conversation, at, kind: decision, group,
     decisionIds: request.then((r) => r.decisionIds ?? [], () => []),
@@ -996,9 +1022,9 @@ async function undoStep(step: Step) {
     const ids = await step.decisionIds;
     if (ids.length === 0) return;
     try {
-      const answer = await call<{ failedIds: string[]; error?: string | null }>("triage.undo", {
+      const answer = await outlook(step.accountId, () => call<{ failedIds: string[]; error?: string | null }>("triage.undo", {
         accountId: step.accountId, decisionIds: ids,
-      });
+      }));
       if ((answer.failedIds?.length ?? 0) > 0) {
         toast({ kind: "error", title: "Undo did not reach Outlook for every message", description: answer.error ?? "" });
       }
