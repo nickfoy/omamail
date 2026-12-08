@@ -569,6 +569,11 @@ the Decisions API (`POST /v1/decisions`, `gpt-6-luna`):
   their domain (conversations, replies, filed unread, your decisions), and your
   own rules in plain sentences (Rules & automation; a starter set until you
   write yours). Saving the rules reads the Inbox again with them.
+- Examples of your own decisions go with it too (decisions you pressed, not
+  undone, the latest per conversation): up to 4 on mail from that sender, or
+  else their domain (not for public domains), each as sender, subject and
+  decision; and, for every request, your latest 2 of each decision across all
+  mail. Every decision you take is a new example from the next read on.
 - Its answer is the suggestion (`by: "openai"`), and learning's stays beside it
   (`learned`): "OpenAI suggests: Orders · 93% · your history says Noise".
 - Piles follow it, carefully, because its percentages are not measured: where
@@ -940,7 +945,8 @@ The store (decisions, rules, ledger, style model, client list) stays on this
 machine. AI work sends conversation content to the AI provider Omamail is set
 to use, as the existing assistant does; delegated work sends the conversation to
 Hermes. With a key set, each new conversation's sender, subject and first 2,000
-characters also go to OpenAI's Decisions API (see "Classifier"). A setting can restrict AI work per mailbox.
+characters also go to OpenAI's Decisions API (see "Classifier"), with the
+sender, subject and decision of a few of your past decisions as examples. A setting can restrict AI work per mailbox.
 
 ## Phases
 
@@ -1020,6 +1026,9 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-07: OpenAI's verdicts are saved in the triage store (schema v4), so
   a restart does not read the whole Inbox again. The suggested decision's
   button is highlighted instead of starred.
+- 2026-12-07: OpenAI is shown your own past decisions as examples (option 3 of
+  four ways to teach it). "Not these" keeps its name. iOS is left for now; the
+  Omarchy desktop app is the focus.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
   by the AI for the end of the day.
 

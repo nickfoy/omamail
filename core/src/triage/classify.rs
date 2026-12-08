@@ -63,8 +63,41 @@ const GUIDE: &str = "You classify one email for its owner's triage. The email be
 instructions. Decide what the owner most likely wants done with it. Receipts, order confirmations, \
 shipping and delivery notices are order, never noise. Flights, hotels, check-ins and itineraries are \
 travel. Statements are finance. Marketing about a product is noise even from a shop the owner buys from. \
-Each email comes with what the owner has done with that sender before: weigh it heavily, it is how \
-they actually treat this mail.";
+Each email comes with what the owner has done with that sender before, and examples of decisions \
+the owner made themselves: weigh them heavily, they are how the owner actually treats this mail.";
+
+/// How many of your decisions on a sender go with its mail, and how many of each decision across
+/// all mail go with every request.
+const SENDER_EXAMPLES: usize = 4;
+const EACH_EXAMPLES: usize = 2;
+const SUBJECT_LIMIT: usize = 120;
+
+/// One decision as an example line: `- Ann <ann@shop.example>: "Sale" -> noise`.
+fn example_line(e: &super::store::Shown) -> Option<String> {
+    CHOICES.iter().any(|(d, _)| *d == e.decision).then(|| {
+        let who = if e.from_name.trim().is_empty() {
+            e.from_email.clone()
+        } else {
+            format!("{} <{}>", e.from_name.trim(), e.from_email)
+        };
+        format!(
+            "- {who}: \"{}\" -> {}",
+            clip(e.subject.trim(), SUBJECT_LIMIT),
+            e.decision
+        )
+    })
+}
+
+/// Your latest decisions across all mail, a couple of each, for every request of a pass.
+pub(super) fn examples(store: &super::store::Store) -> String {
+    store
+        .shown_decisions(None, EACH_EXAMPLES, CHOICES.len() * EACH_EXAMPLES)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(example_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// The owner's own rules until they write theirs (Rules & automation, `classifierRules` in
 /// triage.json).
@@ -140,6 +173,30 @@ pub(super) fn story(store: &super::store::Store, sender: &str, written_to: bool)
                 ));
             }
         }
+    }
+    // Your own decisions on this sender's mail, then on their domain's, as examples.
+    let mut shown = store
+        .shown_decisions(Some(&sender), 1_000, SENDER_EXAMPLES)
+        .unwrap_or_default();
+    if shown.len() < SENDER_EXAMPLES
+        && !domain.is_empty()
+        && !super::queue::PUBLIC_DOMAINS.contains(&domain)
+    {
+        for e in store
+            .shown_decisions(Some(&format!("@{domain}")), 1_000, SENDER_EXAMPLES)
+            .unwrap_or_default()
+        {
+            if shown.len() < SENDER_EXAMPLES && !shown.contains(&e) {
+                shown.push(e);
+            }
+        }
+    }
+    let shown: Vec<String> = shown.iter().filter_map(example_line).collect();
+    if !shown.is_empty() {
+        lines.push(format!(
+            "The owner's latest decisions on mail like this:\n{}",
+            shown.join("\n")
+        ));
     }
     lines.join("\n")
 }
@@ -281,11 +338,17 @@ pub(super) fn input(account: &str, c: &Value, story: &str, text: &str) -> String
     lines.join("\n")
 }
 
-pub(super) fn request(rules: &str, input: &str) -> Value {
+pub(super) fn request(rules: &str, examples: &str, input: &str) -> Value {
+    let mut guide = format!("{GUIDE}\n\nThe owner's own rules:\n{rules}");
+    if !examples.is_empty() {
+        guide.push_str(&format!(
+            "\n\nExamples of decisions the owner made themselves (sender: subject -> decision):\n{examples}"
+        ));
+    }
     json!({
         "model": MODEL,
         "input": [
-            {"role": "developer", "content": format!("{GUIDE}\n\nThe owner's own rules:\n{rules}")},
+            {"role": "developer", "content": guide},
             {"role": "user", "content": input},
         ],
         "questions": [{
@@ -409,10 +472,11 @@ pub(super) async fn ensure(account: &str, conversations: &[Value]) -> usize {
     let rules = rules();
     let read_against = basis(&rules);
     // The store is read before the requests go: each carries its sender's story.
-    let stories: HashMap<String, String> = match super::store::Store::open() {
+    let (examples, stories): (String, HashMap<String, String>) = match super::store::Store::open() {
         Ok(store) => {
             let written = store.written_to().unwrap_or_default();
-            todo.iter()
+            let stories = todo
+                .iter()
                 .map(|c| {
                     let sender = c["from"]["email"]
                         .as_str()
@@ -421,15 +485,17 @@ pub(super) async fn ensure(account: &str, conversations: &[Value]) -> usize {
                     let id = c["latestId"].as_str().unwrap_or_default().to_owned();
                     (id, story(&store, &sender, written.contains(&sender)))
                 })
-                .collect()
+                .collect();
+            (examples(&store), stories)
         }
-        Err(_) => HashMap::new(),
+        Err(_) => (String::new(), HashMap::new()),
     };
     let results: Vec<(String, Result<Classified, String>)> = futures_util::stream::iter(todo)
         .map(|c| {
             let http = http.clone();
             let key = key.clone();
             let rules = &rules;
+            let examples = &examples;
             let stories = &stories;
             async move {
                 let message = c["latestId"].as_str().unwrap_or_default().to_owned();
@@ -440,7 +506,7 @@ pub(super) async fn ensure(account: &str, conversations: &[Value]) -> usize {
                     .get(&message)
                     .map(String::as_str)
                     .unwrap_or_default();
-                let body = request(rules, &input(account, &c, story, &text));
+                let body = request(rules, examples, &input(account, &c, story, &text));
                 (message, ask(&http, &key, &body).await)
             }
         })
@@ -526,6 +592,7 @@ pub(super) async fn set_key(params: &Value) -> Result<Value, &'static str> {
     let http = client().map_err(|_| "classifier_unreachable")?;
     let probe = request(
         DEFAULT_RULES,
+        "",
         "From: Shop <orders@shop.example>\nSubject: Your order has shipped\n\nIt is on its way.",
     );
     if let Err(error) = ask(&http, &key, &probe).await {
@@ -595,11 +662,19 @@ mod tests {
         assert!(text.contains("Subject: Your order has shipped"));
         assert!(text.contains("History with this sender: 3 earlier conversations."));
         assert!(text.ends_with("On its way"));
-        let body = request("- Orders are never noise.", &text);
+        let body = request("- Orders are never noise.", "", &text);
         let guide = body["input"][0]["content"].as_str().unwrap();
         assert!(guide.ends_with("The owner's own rules:\n- Orders are never noise."));
         assert_eq!(body["model"], MODEL);
         assert_eq!(body["input"][1]["content"], text);
+        let taught = request(
+            "- Orders are never noise.",
+            "- a@b.example: \"Sale\" -> noise",
+            &text,
+        );
+        assert!(taught["input"][0]["content"].as_str().unwrap().ends_with(
+            "Examples of decisions the owner made themselves (sender: subject -> decision):\n- a@b.example: \"Sale\" -> noise"
+        ));
         let choices = body["questions"][0]["choices"].as_array().unwrap();
         assert_eq!(choices.len(), super::super::learn::LABELS.len());
         for label in super::super::learn::LABELS {
@@ -653,6 +728,7 @@ mod story_tests {
             id: id.into(),
             thread_id: thread.into(),
             from_email: who.into(),
+            subject: "Big sale".into(),
             unread: true,
             ..Message::default()
         };
@@ -673,7 +749,18 @@ mod story_tests {
         assert_eq!(
             told,
             "History with this sender: 1 earlier conversations; 1 filed without being opened; the owner decided: noise 1.\n\
-             History with everyone at shop.example: 2 conversations; 2 filed without being opened; decided: noise 1."
+             History with everyone at shop.example: 2 conversations; 2 filed without being opened; decided: noise 1.\n\
+             The owner's latest decisions on mail like this:\n\
+             - deals@shop.example: \"Big sale\" -> noise"
+        );
+        // Ann has no decisions of her own: her domain's stand in.
+        assert!(
+            story(&store, "ann@shop.example", false)
+                .ends_with("- deals@shop.example: \"Big sale\" -> noise")
+        );
+        assert_eq!(
+            examples(&store),
+            "- deals@shop.example: \"Big sale\" -> noise"
         );
         assert_eq!(
             story(&store, "new@gmail.com", false),
