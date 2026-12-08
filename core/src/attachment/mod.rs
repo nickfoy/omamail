@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use unicode_normalization::UnicodeNormalization;
+pub mod folder;
 mod pdf;
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 const ACTIVE_TEXT_MARKERS: &[&str] = &[
@@ -236,6 +237,8 @@ pub fn store(params: &Value, bytes: &[u8]) -> Result<Value, &'static str> {
             }
         }
         found.ok_or("attachment_write_failed")?
+    } else if let Some(folder) = params.get("folder").filter(|f| !f.is_null()) {
+        folder::chosen(folder.as_str().ok_or("invalid_params")?)?
     } else {
         let p = downloads()?;
         fs::create_dir_all(&p).map_err(|_| "attachment_write_failed")?;
@@ -443,6 +446,9 @@ pub fn store(params: &Value, bytes: &[u8]) -> Result<Value, &'static str> {
     let opening = params["open"].as_bool().unwrap_or(false);
     if opening && !openable(&filename, bytes) {
         return Err("attachment_open_refused");
+    }
+    if params.get("folder").is_some_and(|f| !f.is_null()) {
+        return Err("folder_chooser_unavailable");
     }
     let dirs = crate::platform::dirs::AppDirs::discover()?;
     let directory = if opening {
