@@ -344,7 +344,7 @@ export async function buildDigest(): Promise<number | null> {
 // ------------------------------------------------------------------ runner
 
 interface Notice {
-  kind: "exception" | "watch";
+  kind: "exception" | "watch" | "clock";
   threadId: string;
   messageId: string;
   subject: string;
@@ -381,7 +381,8 @@ async function show(id: string, title: string, body: string) {
 
 function tell(accountId: string, notice: Notice) {
   const who = notice.from?.name || notice.from?.email || "";
-  const title = notice.kind === "exception" ? `${notice.detail}: ${notice.subject || "(no subject)"}` : `Watched: ${notice.subject || "(no subject)"}`;
+  const subject = notice.subject || "(no subject)";
+  const title = notice.kind === "watch" ? `Watched: ${subject}` : `${notice.detail}: ${subject}`;
   void show(JSON.stringify(["triage", accountId]), title, [who, notice.snippet].filter(Boolean).join(" · ").slice(0, 240));
 }
 

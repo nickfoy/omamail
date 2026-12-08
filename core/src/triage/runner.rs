@@ -4,8 +4,8 @@
 //! - files conversations a sender rule covers (`source: rule`) and those in the automatic band
 //!   (`source: auto`, only for decisions you turned automation on for);
 //! - archives the mail of trips that ended before today, keeping `Travel`;
-//! - says what to tell you, once per message: exceptions (from senders you know) and new mail in
-//!   conversations you watch.
+//! - says what to tell you, once per message: exceptions (from senders you know), new mail in
+//!   conversations you watch, and clients waiting past their response target (`clock`).
 //!
 //! It also clears the follow-ups on sent mail that were answered (`followups::sweep`).
 //!
@@ -127,6 +127,10 @@ pub(super) async fn run(params: &Value) -> Result<Value, &'static str> {
         }
         if c["watched"] == true {
             tell("watch", "")?;
+        }
+        if c["clock"]["over"] == true {
+            let hours = c["clock"]["hours"].as_f64().unwrap_or_default();
+            tell("clock", &format!("Client waiting {hours:.0} working hours"))?;
         }
         match c["band"].as_str() {
             Some("pile") => {

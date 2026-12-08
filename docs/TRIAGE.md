@@ -423,6 +423,18 @@ oldest message you have not answered.
 - Past the target: a desktop alert and a note to Dale, once per conversation.
 - A weekly summary: median response time per client, and who waited longest.
 
+### Built (phase 5 slice 2)
+
+- The clock is working hours (Monday to Friday, 09:00–17:00 local) since the
+  client's oldest message in the Inbox that you have not answered: a send of
+  yours on the conversation after a message answers it, wherever you sent it
+  from. The target is one working day (8 working hours).
+- The item says "CLIENT · waiting 6 working hours", in red with "past one
+  working day" once over; Priority puts the client waiting longest first.
+- Past the target, the runner sends one desktop notification per conversation
+  (until the client writes again).
+- Not yet: a target per client, the note to Dale (phase 7), the weekly summary.
+
 ## Conversations
 
 R04 needs a conversation key Omamail does not have for Microsoft 365 today: its

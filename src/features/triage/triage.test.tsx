@@ -59,6 +59,7 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
           case "triage.queue": {
             const list = params.accountId === "m365:me@contoso.com"
               ? [{ ...conversation(1, ["a1", "a2"]), client: params.order === "priority", oldest: new Date(Date.now() - 26 * 3_600_000).toISOString(),
+                clock: params.order === "priority" ? { since: new Date(Date.now() - 26 * 3_600_000).toISOString(), hours: 9.6, over: true } : null,
                   suggestion: options.suggest === undefined ? null
                     : { decision: "noise", confidence: options.suggest, score: 0.99, reason: "14 of 15 from this sender went unread or to Noise" } },
                 { ...conversation(2, ["b1"]), ...(options.piles ? { band: "pile", suggestion: PILED } : {}) },
@@ -441,10 +442,10 @@ test("triage answers an invitation through the calendar, shows the clash, then a
   expect(app.shows("id:triage-accept")).toBe(false);
 });
 
-test("triage reads the queue in Priority order and shows how long a client has waited", async () => {
+test("triage reads the queue in Priority order and shows how long a client has waited, in working hours", async () => {
   const { app, calls } = await start();
   expect(calls.find((c) => c.method === "triage.queue")?.params.order).toBe("priority");
-  await app.waitFor("text:CLIENT · waiting 26h");
+  await app.waitFor("text:CLIENT · waiting 10 working hours · past one working day");
   await app.press("id:triage-mark-client");
   await app.waitFor("text:Mark as client");
   expect(calls.find((c) => c.method === "triage.client")?.params).toEqual({ sender: "s1@example.com", client: false });

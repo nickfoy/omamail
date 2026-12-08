@@ -928,6 +928,21 @@ impl Store {
             .map_err(failed)
     }
 
+    /// When you last sent on a conversation, if you have.
+    pub(crate) fn last_sent(
+        &self,
+        account: &str,
+        thread_id: &str,
+    ) -> Result<Option<String>, &'static str> {
+        self.conn
+            .query_row(
+                "SELECT max(date) FROM messages WHERE account = ?1 AND thread_id = ?2 AND folder = 'sent'",
+                params![account, thread_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .map_err(failed)
+    }
+
     /// The messages of a conversation dated after `after`: `(folder, from_email)` each.
     pub(crate) fn later_in_thread(
         &self,
