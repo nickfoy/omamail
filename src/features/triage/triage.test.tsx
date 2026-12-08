@@ -342,6 +342,17 @@ test("triage Reply sends through the outbox, then files the conversation with it
   expect(calls.some((c) => c.method === "triage.decide" || c.method.endsWith("saveDraft"))).toBe(false);
 });
 
+test("triage Reply can owe a follow-up due today", async () => {
+  const { app, calls } = await start({ delivered: true });
+  await writeReply(app);
+  await app.press("id:triage-follow-up");
+  await app.press("text:I owe them");
+  await app.press("id:triage-follow-today");
+  await app.press("id:triage-send");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
+  expect(calls.find((c) => c.method === "triage.replied")!.params.followUp).toEqual({ kind: "owe", due: "2026-12-07T17:00:00Z" });
+});
+
 test("triage Reply all copies the other recipients", async () => {
   const { app, calls } = await start({ delivered: true });
   await writeReply(app);

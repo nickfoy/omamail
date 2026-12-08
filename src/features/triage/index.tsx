@@ -302,7 +302,7 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
             value={chosen()?.kind ?? "waiting"}
             onChange={(kind: FollowUp["kind"]) => chosen.set({ kind, due: chosen()?.due ?? defaultFollowUp(props.deadlines)?.due ?? "" })}
           />
-          <Each of={props.deadlines.filter((d) => d.id !== "today")} key={(d: Deadline) => d.id}>
+          <Each of={props.deadlines} key={(d: Deadline) => d.id}>
             {(d: () => Deadline) => (
               <Button
                 testID={`triage-follow-${d().id}`}
