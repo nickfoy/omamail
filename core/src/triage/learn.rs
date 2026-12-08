@@ -226,10 +226,6 @@ pub(super) struct Calibration {
 }
 
 impl Calibration {
-    pub(super) fn measure(rows: &[(Vec<String>, usize, f64, String)]) -> Calibration {
-        Calibration::measure_each(rows).0
-    }
-
     /// The calibration, and each row's suggestion by the model that did not learn from it.
     pub(super) fn measure_each(
         rows: &[(Vec<String>, usize, f64, String)],
@@ -290,6 +286,7 @@ pub(super) struct Replay {
 
 impl Replay {
     /// `(would have filed, of which you'd have changed)` at threshold `at`.
+    #[cfg(test)]
     pub(super) fn at(&self, at: f64) -> (u32, u32) {
         let from = (at * 100.0).round() as u32;
         self.by_confidence
