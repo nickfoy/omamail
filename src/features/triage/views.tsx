@@ -1,7 +1,7 @@
 // The Triage page's pre-triage views (docs/TRIAGE.md, "Automation and
-// pre-triage", "Daily Digest", "Orders & Receipts"): the piles that come
-// before Needs you, what was filed without you, the thresholds with what they
-// would have done, the Digest, and Orders & Receipts.
+// pre-triage", "Daily Digest", "Orders & Receipts", "Sent follow-ups"): the
+// piles that come before Needs you, what was filed without you, the thresholds
+// with what they would have done, the Digest, Orders & Receipts and Follow-ups.
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { relativeTime } from "../../mail/listModel";
 import { Button, confirmAction, cx, Input, LINE, ListSkeleton, Switch, TEXT, Textarea, TYPE } from "../../ui";
@@ -10,11 +10,13 @@ import {
   orderSections, pretriage, replayAt, STATUS_WORDS,
   type AutomationSetting, type DigestEntry, type DigestStory, type DigestTopic, type Filed, type OrderLine,
 } from "./pretriage";
-import { byDomain, triage, type Conversation, type Pile } from "./store";
+import { followUps, followUpSections, type FollowUpItem, type FollowUpKind } from "./followups";
+import { byDomain, triage, type Conversation, type Deadline, type Pile } from "./store";
 
 const NAMES: Record<string, string> = {
   done: "Done", noise: "Noise", digest: "Digest", know: "Know", order: "Orders", finance: "Finance", travel: "Travel",
   watch: "Watch", trip: "Trip over", reply: "Reply", act: "Act", bill: "Bill", invite: "Invitation",
+  "followup-cleared": "Follow-up cleared",
 };
 const name = (decision: string) => NAMES[decision] ?? decision;
 const percent = (value: number | null | undefined) => (value === null || value === undefined ? "" : `${Math.round(value * 100)}%`);
@@ -529,6 +531,175 @@ export function Orders() {
             </View>
           )}
         </Each>
+      </View>
+    </Scroll>
+  );
+}
+
+// ------------------------------------------------------------------ follow-ups
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const KIND_WORDS: Record<FollowUpKind, string> = { waiting: "Waiting on them", owe: "You owe them" };
+
+function day(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : `${DAYS[d.getDay()]} ${d.getDate()}`;
+}
+
+function deadlineLabel(d: Deadline): string {
+  const [y, m, dd] = d.date.split("-").map(Number);
+  const at = new Date(y, (m ?? 1) - 1, dd ?? 1);
+  return `${d.label} · ${DAYS[at.getDay()]} ${at.getDate()}`;
+}
+
+function recipients(item: FollowUpItem): string {
+  const to = item.to.filter(Boolean);
+  if (to.length === 0) return "No recipient";
+  return to.length > 2 ? `${to.slice(0, 2).join(", ")} +${to.length - 2}` : to.join(", ");
+}
+
+/** The deadline chips a follow-up is set or extended with. */
+function DuePicker(props: { id: string; deadlines: Deadline[]; prompt: string; onPick: (due: string) => void; onCancel: () => void }) {
+  return (
+    <View testID={`triage-followup-due-${props.id}`} class="flex-row flex-wrap items-center gap-2 pt-2">
+      <Text class={TEXT.caption}>{props.prompt}</Text>
+      <Each of={props.deadlines} key={(d: Deadline) => d.id}>
+        {(d: () => Deadline) => (
+          <Button testID={`triage-followup-due-${props.id}-${d().id}`} size="small" label={deadlineLabel(d())} onPress={() => props.onPick(d().due)} />
+        )}
+      </Each>
+      <Button size="small" variant="ghost" label="Cancel" onPress={() => props.onCancel()} />
+    </View>
+  );
+}
+
+/** An open follow-up: the chaser (or the reply you owe) is the main action; Extend and Done beside it. */
+function OpenFollowUp(props: { accountId: string; item: FollowUpItem; deadlines: Deadline[]; overdue: boolean }) {
+  const extending = signal(false);
+  const item = () => props.item;
+  return (
+    <View testID={`triage-followup-${item().id}`} class={cx("py-2 border-b", LINE.divider)}>
+      <View class="flex-row items-center gap-3">
+        <View class="flex-1">
+          <Text class={TEXT.captionStrong}>{recipients(item())}</Text>
+          <Text class={TEXT.body}>{item().subject}</Text>
+          <Text class={props.overdue ? cx(TYPE.sm, TEXT.danger) : TEXT.caption}>
+            {[item().kind ? KIND_WORDS[item().kind!] : "", item().due ? `due ${day(item().due)}` : "", item().sentAt ? `sent ${day(item().sentAt)}` : ""]
+              .filter(Boolean).join(" · ")}
+          </Text>
+        </View>
+        <Button
+          testID={`triage-followup-nudge-${item().id}`}
+          variant={props.overdue ? "primary" : "default"}
+          label={item().kind === "owe" ? "Reply..." : "Nudge..."}
+          onPress={() => followUps.nudge(props.accountId, item())}
+        />
+        <Button testID={`triage-followup-extend-${item().id}`} label="Extend..." onPress={() => extending.set(!extending())} />
+        <Button testID={`triage-followup-done-${item().id}`} label="Done" onPress={() => void followUps.set(props.accountId, item(), "done")} />
+      </View>
+      <If when={extending()}>
+        <DuePicker
+          id={item().id}
+          deadlines={props.deadlines}
+          prompt="Follow up by"
+          onPick={(due) => {
+            extending.set(false);
+            void followUps.set(props.accountId, item(), item().kind ?? "waiting", due);
+          }}
+          onCancel={() => extending.set(false)}
+        />
+      </If>
+    </View>
+  );
+}
+
+/** A send with no follow-up: Waiting on them or You owe them (with a date), or none. */
+function UnsetFollowUp(props: { accountId: string; item: FollowUpItem; deadlines: Deadline[] }) {
+  const picking = signal<FollowUpKind | null>(null);
+  const item = () => props.item;
+  return (
+    <View testID={`triage-sent-${item().id}`} class={cx("py-2 border-b", LINE.divider)}>
+      <View class="flex-row items-center gap-3">
+        <View class="flex-1">
+          <Text class={TEXT.captionStrong}>{recipients(item())}</Text>
+          <Text class={TEXT.body}>{item().subject}</Text>
+          <Text class={TEXT.caption}>{item().sentAt ? `sent ${day(item().sentAt)}` : ""}</Text>
+        </View>
+        <Button testID={`triage-sent-waiting-${item().id}`} label="Waiting on them..." onPress={() => picking.set("waiting")} />
+        <Button testID={`triage-sent-owe-${item().id}`} label="I owe them..." onPress={() => picking.set("owe")} />
+        <Button testID={`triage-sent-none-${item().id}`} variant="ghost" label="No follow-up" onPress={() => void followUps.set(props.accountId, item(), "none")} />
+      </View>
+      <If when={picking() !== null}>
+        <DuePicker
+          id={item().id}
+          deadlines={props.deadlines}
+          prompt={picking() === "owe" ? "I owe them by" : "Follow up by"}
+          onPick={(due) => {
+            const kind = picking()!;
+            picking.set(null);
+            void followUps.set(props.accountId, item(), kind, due);
+          }}
+          onCancel={() => picking.set(null)}
+        />
+      </If>
+    </View>
+  );
+}
+
+export function FollowUpsView() {
+  const accountId = () => triage.accountId();
+  const found = () => followUps.of(accountId());
+  const sections = () => followUpSections(found().open, new Date());
+  return (
+    <Scroll testID="triage-followups" class="flex-1">
+      <View class="px-6 py-4 gap-3">
+        <View class="flex-row items-center gap-3">
+          <Text class={cx(TEXT.title, "flex-1")}>Follow-ups</Text>
+          <Button variant="ghost" label="Refresh" onPress={() => followUps.refresh(accountId())} />
+        </View>
+        <Text class={TEXT.caption}>
+          Every send gets a follow-up. Waiting on them clears when they reply; I owe them clears when you write again.
+          Nudge and Reply open the composer: you write it and press Send.
+        </Text>
+        <If when={found().state === "loading" && found().open.length + found().unset.length === 0}>
+          <ListSkeleton testID="triage-followups-loading" />
+        </If>
+        <If when={found().state === "error"}>
+          <Text testID="triage-followups-error" class={TEXT.caption}>Sent mail could not be read from Outlook. Refresh to try again.</Text>
+        </If>
+        <If when={found().state === "ready" && found().open.length + found().unset.length === 0}>
+          <Text testID="triage-followups-empty" class={TEXT.body}>Nothing to follow up. Sends from the last week all have a follow-up, or need none.</Text>
+        </If>
+        <Each of={sections()} key={(s: { title: string; items: FollowUpItem[] }) => s.title}>
+          {(s: () => { title: string; items: FollowUpItem[] }) => (
+            <View class="gap-1 pt-2">
+              <Text class={TEXT.section}>{`${s().title} (${s().items.length})`}</Text>
+              <Each of={s().items} key={(f: FollowUpItem) => f.id}>
+                {(f: () => FollowUpItem) => (
+                  <OpenFollowUp accountId={accountId()} item={f()} deadlines={found().deadlines} overdue={s().title === "Overdue"} />
+                )}
+              </Each>
+            </View>
+          )}
+        </Each>
+        <If when={found().unset.length > 0}>
+          <View class="gap-1 pt-4">
+            <Text class={TEXT.section}>{`Sent without a follow-up (${found().unset.length})`}</Text>
+            <Each of={found().unset} key={(f: FollowUpItem) => f.id}>
+              {(f: () => FollowUpItem) => <UnsetFollowUp accountId={accountId()} item={f()} deadlines={found().deadlines} />}
+            </Each>
+          </View>
+        </If>
+        <If when={found().cleared.length > 0}>
+          <View testID="triage-followups-cleared" class="gap-1 pt-4">
+            <Text class={TEXT.section}>Cleared just now</Text>
+            <Each of={found().cleared} key={(f: FollowUpItem) => f.id}>
+              {(f: () => FollowUpItem) => <Text class={TEXT.caption}>{`${f().reason ?? "Answered"}: ${f().subject}`}</Text>}
+            </Each>
+            <Text class={TEXT.caption}>Undo is in Auto-triaged.</Text>
+          </View>
+        </If>
       </View>
     </Scroll>
   );

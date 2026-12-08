@@ -63,14 +63,17 @@ const MAX_IDS: usize = 200;
 /// The hour, local time, a deadline falls at.
 const DUE_HOUR: u32 = 17;
 
-fn account(map: &serde_json::Map<String, Value>) -> Result<&str, &'static str> {
+pub(super) fn account(map: &serde_json::Map<String, Value>) -> Result<&str, &'static str> {
     map.get("accountId")
         .and_then(Value::as_str)
         .filter(|a| a.starts_with("m365:"))
         .ok_or(INVALID)
 }
 
-fn only(params: &Value, keys: &[&str]) -> Result<serde_json::Map<String, Value>, &'static str> {
+pub(super) fn only(
+    params: &Value,
+    keys: &[&str],
+) -> Result<serde_json::Map<String, Value>, &'static str> {
     let map = params.as_object().ok_or(INVALID)?;
     if map.keys().any(|k| !keys.contains(&k.as_str())) {
         return Err(INVALID);
@@ -113,7 +116,7 @@ pub(super) fn deadline_days(today: NaiveDate) -> [(&'static str, &'static str, N
     ]
 }
 
-fn deadlines() -> Vec<Value> {
+pub(super) fn deadlines() -> Vec<Value> {
     let today = Local::now().date_naive();
     deadline_days(today)
         .into_iter()
@@ -493,7 +496,7 @@ pub(super) fn restore(decision: &str, detail: &Value) -> Value {
     change
 }
 
-async fn modify(account: &str, ids: &[String], change: &Value) -> Value {
+pub(super) async fn modify(account: &str, ids: &[String], change: &Value) -> Value {
     let mut request = change.clone();
     request["accountId"] = json!(account);
     request["ids"] = json!(ids);

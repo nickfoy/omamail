@@ -7,8 +7,11 @@
 //! - says what to tell you, once per message: exceptions (from senders you know) and new mail in
 //!   conversations you watch.
 //!
+//! It also clears the follow-ups on sent mail that were answered (`followups::sweep`).
+//!
 //! It answers `{filed: [{threadId, decision, source, subject}], notify: [{kind, threadId,
-//! messageId, subject, from, detail}], piles: {decision: count}, needsYou, complete}`. It never
+//! messageId, subject, from, detail}], piles: {decision: count}, needsYou, complete,
+//! followUps: {open, unset, cleared}}`. It never
 //! sends, replies, answers an invitation or acts on a client's mail.
 
 use std::collections::HashMap;
@@ -133,9 +136,20 @@ pub(super) async fn run(params: &Value) -> Result<Value, &'static str> {
             _ => needs_you += 1,
         }
     }
+    // Follow-ups whose conversation was answered are cleared; a failure here is no reason the
+    // run fails.
+    let follow_ups = match super::followups::sweep(&account, false).await {
+        Ok(f) => json!({
+            "open": f["open"].as_array().map_or(0, Vec::len),
+            "unset": f["unset"].as_array().map_or(0, Vec::len),
+            "cleared": f["cleared"].as_array().map_or(0, Vec::len),
+        }),
+        Err(_) => Value::Null,
+    };
     Ok(json!({
         "filed": filed,
         "notify": notify,
+        "followUps": follow_ups,
         "piles": piles,
         "needsYou": needs_you,
         "complete": complete,

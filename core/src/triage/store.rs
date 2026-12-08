@@ -928,6 +928,75 @@ impl Store {
             .map_err(failed)
     }
 
+    /// The messages of a conversation dated after `after`: `(folder, from_email)` each.
+    pub(crate) fn later_in_thread(
+        &self,
+        account: &str,
+        thread_id: &str,
+        after: &str,
+    ) -> Result<Vec<(String, String)>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT folder, lower(from_email) FROM messages
+                 WHERE account = ?1 AND thread_id = ?2 AND date > ?3",
+            )
+            .map_err(failed)?
+            .query_map(params![account, thread_id, after], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
+
+    /// The Message-IDs (bare, lowercased) of replies sent from Triage, whose follow-up was chosen
+    /// with the send.
+    pub(crate) fn triage_replies(
+        &self,
+        account: &str,
+    ) -> Result<std::collections::HashSet<String>, &'static str> {
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT json_extract(detail, '$.messageId') FROM decisions
+                 WHERE account = ?1 AND decision = 'reply' AND undone_at IS NULL
+                   AND json_extract(detail, '$.messageId') IS NOT NULL",
+            )
+            .map_err(failed)?
+            .query_map(params![account], |row| row.get::<_, String>(0))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|m| {
+                m.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_ascii_lowercase()
+            })
+            .collect())
+    }
+
+    /// Sent messages whose follow-up was decided (any `followup-*` decision not undone).
+    pub(crate) fn follow_ups_decided(
+        &self,
+        account: &str,
+    ) -> Result<std::collections::HashSet<String>, &'static str> {
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT message_id FROM decisions
+                 WHERE account = ?1 AND decision LIKE 'followup-%' AND undone_at IS NULL",
+            )
+            .map_err(failed)?
+            .query_map(params![account], |row| row.get::<_, String>(0))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// Whether a mailbox's past mail has been read, so a sender not in it is new.
     pub(crate) fn history_done(&self, account: &str) -> Result<bool, &'static str> {
         Ok(["sent", "archive"].iter().all(|folder| {

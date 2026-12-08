@@ -241,7 +241,9 @@
     "triage.classifier",
     "triage.setClassifierKey",
     "triage.clearClassifierKey",
-    "triage.classifierReread"
+    "triage.classifierReread",
+    "triage.followUps",
+    "triage.followUpSet"
   ],
   "contractCases": [
     {

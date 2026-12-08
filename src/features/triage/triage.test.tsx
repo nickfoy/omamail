@@ -180,6 +180,18 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             return { result: params };
           case "triage.undo":
             return { result: { succeededIds: ["a1", "a2"], failedIds: [], error: null } };
+          case "triage.followUps":
+            return { result: {
+              open: [
+                { id: "s1", threadId: "ts1", subject: "Quote for the venue", to: ["Ann Lee"], kind: "waiting", due: "2026-01-02T17:00:00Z", sentAt: "2025-12-30T10:00:00Z" },
+                { id: "s2", threadId: "ts2", subject: "Contract draft", to: ["Bob"], kind: "owe", due: "2099-01-02T17:00:00Z", sentAt: "2026-12-05T10:00:00Z" },
+              ],
+              unset: [{ id: "s3", threadId: "ts3", subject: "Lunch on Friday?", to: ["Cal"], kind: null, due: null, sentAt: "2026-12-06T09:00:00Z" }],
+              cleared: [{ id: "s4", threadId: "ts4", subject: "Invoice 42", to: ["Dee"], kind: "waiting", due: null, sentAt: null, reason: "They replied" }],
+              deadlines: DEADLINES,
+            } };
+          case "triage.followUpSet":
+            return { result: { succeededIds: [params.id], failedIds: [], decisionIds: [77], error: null } };
           default:
             return { result: null };
         }
@@ -677,4 +689,32 @@ test("an OpenAI key is checked before it is kept, and a refused one says why", a
   expect(calls.some((c) => c.method === "triage.classifierReread")).toBe(true);
   // The key is never written to a settings file.
   expect(calls.some((c) => c.method === "Backend.writeConfig" && String(c.params.text).includes("sk-"))).toBe(false);
+});
+
+test("Follow-ups lists what is overdue first, sets a follow-up on a send with a date, and finishes one with Undo", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-followups");
+  await app.waitFor("text:Overdue (1)");
+  expect(app.shows("text:Later (1)")).toBe(true);
+  expect(app.shows("text:Sent without a follow-up (1)")).toBe(true);
+  expect(app.shows("text:They replied: Invoice 42")).toBe(true);
+  // What you owe is answered, not nudged.
+  expect(app.shows("id:triage-followup-nudge-s2")).toBe(true);
+  expect(app.accessibility("id:triage-followup-nudge-s2")?.name).toBe("Reply...");
+  expect(app.accessibility("id:triage-followup-nudge-s1")?.name).toBe("Nudge...");
+
+  await app.press("id:triage-sent-waiting-s3");
+  await app.press("id:triage-followup-due-s3-tomorrow");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.followUpSet"));
+  expect(calls.find((c) => c.method === "triage.followUpSet")?.params).toEqual({
+    accountId: "m365:me@contoso.com", threadId: "ts3", id: "s3", kind: "waiting", due: "2026-12-08T17:00:00Z",
+  });
+  expect(app.shows("text:Sent without a follow-up (1)")).toBe(false);
+
+  await app.press("id:triage-followup-done-s1");
+  await app.waitUntil(() => calls.filter((c) => c.method === "triage.followUpSet").length === 2);
+  expect(calls.filter((c) => c.method === "triage.followUpSet")[1].params.kind).toBe("done");
+  await app.waitFor("text:Follow-up done");
+  await app.press("id:toast-followup-s1-action");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.undo" && c.params.decisionIds?.[0] === 77));
 });

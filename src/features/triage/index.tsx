@@ -18,13 +18,14 @@ import {
 } from "./store";
 
 import { pretriage, type TriageView } from "./pretriage";
-import { AutoTriaged, Automation, Classifier, Digest, Orders, Piles } from "./views";
+import { AutoTriaged, Automation, Classifier, Digest, FollowUpsView, Orders, Piles } from "./views";
 
 export { triage } from "./store";
 export { startRunner } from "./pretriage";
 
 const VIEWS: { value: TriageView; label: string }[] = [
   { value: "triage", label: "Triage" },
+  { value: "followups", label: "Follow-ups" },
   { value: "digest", label: "Digest" },
   { value: "orders", label: "Orders" },
   { value: "auto", label: "Auto-triaged" },
@@ -812,7 +813,7 @@ export function TriagePage() {
           />
         }
       >
-        <If when={pretriage.view() === "triage"}>
+        <If when={pretriage.view() === "triage" || pretriage.view() === "followups"}>
         <View class={cx("flex-row px-6 py-2 border-b", LINE.divider)}>
           <Tabs
             value={triage.accountId()}
@@ -844,6 +845,9 @@ export function TriagePage() {
         </If>
         <If when={pretriage.view() === "orders"}>
           <Orders />
+        </If>
+        <If when={pretriage.view() === "followups"}>
+          <FollowUpsView />
         </If>
         <If when={pretriage.view() === "auto"}>
           <AutoTriaged />

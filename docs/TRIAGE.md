@@ -137,6 +137,29 @@ Due follow-ups appear in the **Follow-ups** queue:
 | **Delegate** | Hand the chase or the deliverable to a teammate or to Dale |
 | **Done** | Category and flag removed |
 
+### Follow-ups (built, phase 5 slice 1)
+
+- **Follow-ups** is a tab of the Triage page, per mailbox: open follow-ups by
+  Overdue / Due today / Later, then **Sent without a follow-up** (the newest
+  send of each conversation in the last 7 days, to someone other than you, that
+  has none, was not sent from Triage and was not marked *No follow-up*).
+- An open follow-up offers **Nudge…** (Waiting) or **Reply…** (Owe), which open
+  a reply to everyone in the composer (you write it and press Send),
+  **Extend…** (the deadline chips) and **Done**. A send offers **Waiting on
+  them…**, **I owe them…** (with a date) and **No follow-up**. Each change has
+  Undo in its toast.
+- Clearing is automatic, on opening Follow-ups and on every runner pass:
+  *Waiting* clears when anyone writes on the conversation after it (they
+  replied; or you wrote again, a nudge, and the newer send takes over in
+  *Sent without a follow-up*); *Owe* clears when you write on it again. A
+  cleared one is recorded `followup-cleared` (`source: auto`) and shows in
+  Auto-triaged with Undo.
+- Decisions are `followup-waiting|owe|done|none|cleared` in the decisions
+  table, with the message's prior categories and flag for Undo. No schema
+  change.
+- Not yet: chaser texts written for you (with the commitment ledger, slice 3),
+  Delegate on a follow-up (phase 7, Dale).
+
 ## Commitment ledger
 
 R11. The AI reads every message you receive and send and extracts commitments in
@@ -1026,6 +1049,10 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-07: OpenAI's verdicts are saved in the triage store (schema v4), so
   a restart does not read the whole Inbox again. The suggested decision's
   button is highlighted instead of starred.
+- 2026-12-07: Phase 5 answers: the follow-up types are Waiting and Owe; the
+  client response target is 1 working day (8 working hours, Mon–Fri
+  09:00–17:00); no teammates yet, so Delegate waits for Dale (phase 7). Phase 5
+  is built in slices: follow-ups, client clocks, the commitment ledger.
 - 2026-12-07: OpenAI is shown your own past decisions as examples (option 3 of
   four ways to teach it). "Not these" keeps its name. iOS is left for now; the
   Omarchy desktop app is the focus.

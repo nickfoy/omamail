@@ -89,3 +89,19 @@ test("decisions reach Outlook two at a time per mailbox, in order, and a failure
   finish.b(true); finish.c(true); finish.x(true);
   expect(await Promise.all([b, c, other])).toEqual(["b", "c", "x"]);
 });
+
+test("open follow-ups are grouped overdue, due today and later, soonest first", async () => {
+  const { followUpSections, applied } = await import("./followups");
+  const now = new Date(2026, 11, 7, 12, 0);
+  const at = (h: number, d = 7) => new Date(2026, 11, d, h, 0).toISOString();
+  const item = (id: string, due: string | null) => ({ id, threadId: id, subject: id, to: [], kind: "waiting" as const, due, sentAt: null });
+  const sections = followUpSections([item("later", at(9, 9)), item("today", at(17)), item("late", at(9)), item("late2", at(8, 6))], now);
+  expect(sections.map((s) => [s.title, s.items.map((i) => i.id)])).toEqual([
+    ["Overdue", ["late2", "late"]], ["Due today", ["today"]], ["Later", ["later"]],
+  ]);
+  const lists = { state: "ready" as const, open: [item("a", at(9))], unset: [{ ...item("b", null), kind: null }], cleared: [], deadlines: [] };
+  const set = applied(lists, lists.unset[0], "owe", at(17));
+  expect(set.unset).toEqual([]);
+  expect(set.open.map((i) => [i.id, i.kind, i.due])).toEqual([["a", "waiting", at(9)], ["b", "owe", at(17)]]);
+  expect(applied(lists, lists.open[0], "done").open).toEqual([]);
+});
