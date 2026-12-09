@@ -4,6 +4,7 @@
 mod auto;
 mod classify;
 mod digest;
+mod followups;
 mod history;
 mod kinds;
 mod learn;
@@ -45,6 +46,8 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.setClassifierKey" => Box::pin(classify::set_key(params)).await,
         "triage.clearClassifierKey" => Box::pin(classify::clear_key(params)).await,
         "triage.classifierReread" => classify::reread(params),
+        "triage.followUps" => Box::pin(followups::follow_ups(params)).await,
+        "triage.followUpSet" => Box::pin(followups::set(params)).await,
         _ => Err("method_not_found"),
     }
 }

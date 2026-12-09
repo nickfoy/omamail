@@ -137,6 +137,29 @@ Due follow-ups appear in the **Follow-ups** queue:
 | **Delegate** | Hand the chase or the deliverable to a teammate or to Dale |
 | **Done** | Category and flag removed |
 
+### Follow-ups (built, phase 5 slice 1)
+
+- **Follow-ups** is a tab of the Triage page, per mailbox: open follow-ups by
+  Overdue / Due today / Later, then **Sent without a follow-up** (the newest
+  send of each conversation in the last 7 days, to someone other than you, that
+  has none, was not sent from Triage and was not marked *No follow-up*).
+- An open follow-up offers **Nudge…** (Waiting) or **Reply…** (Owe), which open
+  a reply to everyone in the composer (you write it and press Send),
+  **Extend…** (the deadline chips) and **Done**. A send offers **Waiting on
+  them…**, **I owe them…** (with a date) and **No follow-up**. Each change has
+  Undo in its toast.
+- Clearing is automatic, on opening Follow-ups and on every runner pass:
+  *Waiting* clears when anyone writes on the conversation after it (they
+  replied; or you wrote again, a nudge, and the newer send takes over in
+  *Sent without a follow-up*); *Owe* clears when you write on it again. A
+  cleared one is recorded `followup-cleared` (`source: auto`) and shows in
+  Auto-triaged with Undo.
+- Decisions are `followup-waiting|owe|done|none|cleared` in the decisions
+  table, with the message's prior categories and flag for Undo. No schema
+  change.
+- Not yet: chaser texts written for you (with the commitment ledger, slice 3),
+  Delegate on a follow-up (phase 7, Dale).
+
 ## Commitment ledger
 
 R11. The AI reads every message you receive and send and extracts commitments in
@@ -400,6 +423,18 @@ oldest message you have not answered.
 - Past the target: a desktop alert and a note to Dale, once per conversation.
 - A weekly summary: median response time per client, and who waited longest.
 
+### Built (phase 5 slice 2)
+
+- The clock is working hours (Monday to Friday, 09:00–17:00 local) since the
+  client's oldest message in the Inbox that you have not answered: a send of
+  yours on the conversation after a message answers it, wherever you sent it
+  from. The target is one working day (8 working hours).
+- The item says "CLIENT · waiting 6 working hours", in red with "past one
+  working day" once over; Priority puts the client waiting longest first.
+- Past the target, the runner sends one desktop notification per conversation
+  (until the client writes again).
+- Not yet: a target per client, the note to Dale (phase 7), the weekly summary.
+
 ## Conversations
 
 R04 needs a conversation key Omamail does not have for Microsoft 365 today: its
@@ -569,6 +604,11 @@ the Decisions API (`POST /v1/decisions`, `gpt-6-luna`):
   their domain (conversations, replies, filed unread, your decisions), and your
   own rules in plain sentences (Rules & automation; a starter set until you
   write yours). Saving the rules reads the Inbox again with them.
+- Examples of your own decisions go with it too (decisions you pressed, not
+  undone, the latest per conversation): up to 4 on mail from that sender, or
+  else their domain (not for public domains), each as sender, subject and
+  decision; and, for every request, your latest 2 of each decision across all
+  mail. Every decision you take is a new example from the next read on.
 - Its answer is the suggestion (`by: "openai"`), and learning's stays beside it
   (`learned`): "OpenAI suggests: Orders · 93% · your history says Noise".
 - Piles follow it, carefully, because its percentages are not measured: where
@@ -940,7 +980,8 @@ The store (decisions, rules, ledger, style model, client list) stays on this
 machine. AI work sends conversation content to the AI provider Omamail is set
 to use, as the existing assistant does; delegated work sends the conversation to
 Hermes. With a key set, each new conversation's sender, subject and first 2,000
-characters also go to OpenAI's Decisions API (see "Classifier"). A setting can restrict AI work per mailbox.
+characters also go to OpenAI's Decisions API (see "Classifier"), with the
+sender, subject and decision of a few of your past decisions as examples. A setting can restrict AI work per mailbox.
 
 ## Phases
 
@@ -1020,6 +1061,13 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-07: OpenAI's verdicts are saved in the triage store (schema v4), so
   a restart does not read the whole Inbox again. The suggested decision's
   button is highlighted instead of starred.
+- 2026-12-07: Phase 5 answers: the follow-up types are Waiting and Owe; the
+  client response target is 1 working day (8 working hours, Mon–Fri
+  09:00–17:00); no teammates yet, so Delegate waits for Dale (phase 7). Phase 5
+  is built in slices: follow-ups, client clocks, the commitment ledger.
+- 2026-12-07: OpenAI is shown your own past decisions as examples (option 3 of
+  four ways to teach it). "Not these" keeps its name. iOS is left for now; the
+  Omarchy desktop app is the focus.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
   by the AI for the end of the day.
 

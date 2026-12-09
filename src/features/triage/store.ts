@@ -58,6 +58,8 @@ export interface Conversation {
   oldest?: string;
   /** The newest sender is on the client list. */
   client?: boolean;
+  /** A client's wait, from their oldest message you have not answered, in working hours. */
+  clock?: { since: string; hours: number; over: boolean } | null;
   /** The newest sender is new: never corresponded with, no rule. */
   screen?: boolean;
   /**

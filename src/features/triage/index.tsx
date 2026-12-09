@@ -18,13 +18,14 @@ import {
 } from "./store";
 
 import { pretriage, type TriageView } from "./pretriage";
-import { AutoTriaged, Automation, Classifier, Digest, Orders, Piles } from "./views";
+import { AutoTriaged, Automation, Classifier, Digest, FollowUpsView, Orders, Piles } from "./views";
 
 export { triage } from "./store";
 export { startRunner } from "./pretriage";
 
 const VIEWS: { value: TriageView; label: string }[] = [
   { value: "triage", label: "Triage" },
+  { value: "followups", label: "Follow-ups" },
   { value: "digest", label: "Digest" },
   { value: "orders", label: "Orders" },
   { value: "auto", label: "Auto-triaged" },
@@ -53,6 +54,12 @@ function sender(c: Conversation): string {
   return name || email || "Unknown sender";
 }
 
+/** How long a client has waited, in working hours (Mon–Fri 09:00–17:00), or working days past two. */
+export function clockText(clock: { hours: number }): string {
+  const hours = Math.max(0, clock.hours);
+  return hours < 16 ? `waiting ${Math.round(hours)} working hours` : `waiting ${Math.floor(hours / 8)} working days`;
+}
+
 /** How long a client has waited: "waiting 26h", or in days past two. */
 export function waited(since: string | undefined, now: Date): string {
   const at = since ? Date.parse(since) : NaN;
@@ -68,8 +75,9 @@ function Header(props: { conversation: Conversation; position: string }) {
     <View testID="triage-item" class="gap-1">
       <View class="flex-row items-center gap-3">
         <If when={c().client === true}>
-          <Text testID="triage-client" class={cx(TYPE.sm, TEXT.accent, "font-semibold")}>
-            {["CLIENT", waited(c().oldest, new Date())].filter((p) => p !== "").join(" · ")}
+          <Text testID="triage-client" class={cx(TYPE.sm, c().clock?.over ? TEXT.danger : TEXT.accent, "font-semibold")}>
+            {["CLIENT", c().clock ? clockText(c().clock!) : waited(c().oldest, new Date()), c().clock?.over ? "past one working day" : ""]
+              .filter((p) => p !== "").join(" · ")}
           </Text>
         </If>
         <Text class={cx(TEXT.captionStrong, "flex-1")}>{sender(c())}</Text>
@@ -294,7 +302,7 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
             value={chosen()?.kind ?? "waiting"}
             onChange={(kind: FollowUp["kind"]) => chosen.set({ kind, due: chosen()?.due ?? defaultFollowUp(props.deadlines)?.due ?? "" })}
           />
-          <Each of={props.deadlines.filter((d) => d.id !== "today")} key={(d: Deadline) => d.id}>
+          <Each of={props.deadlines} key={(d: Deadline) => d.id}>
             {(d: () => Deadline) => (
               <Button
                 testID={`triage-follow-${d().id}`}
@@ -812,7 +820,7 @@ export function TriagePage() {
           />
         }
       >
-        <If when={pretriage.view() === "triage"}>
+        <If when={pretriage.view() === "triage" || pretriage.view() === "followups"}>
         <View class={cx("flex-row px-6 py-2 border-b", LINE.divider)}>
           <Tabs
             value={triage.accountId()}
@@ -844,6 +852,9 @@ export function TriagePage() {
         </If>
         <If when={pretriage.view() === "orders"}>
           <Orders />
+        </If>
+        <If when={pretriage.view() === "followups"}>
+          <FollowUpsView />
         </If>
         <If when={pretriage.view() === "auto"}>
           <AutoTriaged />

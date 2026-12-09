@@ -18,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # This fork ships the Omarchy (Linux) build only.
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -94,52 +95,6 @@ jobs:
       - run: node scripts/check-keys.ts
       - run: node scripts/check-native-members.ts
       - run: nsh test
-
-  # iOS and Android apps run the backend in-process (no `omamail serve`
-  # child). Keep the library building there so desktop-only code paths stay
-  # behind explicit platform branches.
-  mobile-backend:
-    name: Mobile backend (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: iOS
-            os: macos-latest
-            targets: aarch64-apple-ios aarch64-apple-ios-sim
-          - name: Android
-            os: ubuntu-latest
-            targets: aarch64-linux-android
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    env:
-      RUSTFLAGS: -D warnings
-    defaults:
-      run:
-        working-directory: core
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.targets }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: core
-          key: mobile-${{ matrix.name }}
-      - name: Use the Android NDK toolchain
-        if: matrix.name == 'Android'
-        run: |
-          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          {
-            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang"
-            echo "AR_aarch64_linux_android=$bin/llvm-ar"
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang"
-          } >> "$GITHUB_ENV"
-      - name: cargo check --lib
-        run: |
-          for target in ${{ matrix.targets }}; do
-            cargo check --locked --lib --target "$target"
-          done
 
   # The mail library's own unit tests, including the parity checks that run
   # the Qt client's JavaScript (vendored in core/tests/oracles) under Node.

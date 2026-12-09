@@ -63,14 +63,17 @@ const MAX_IDS: usize = 200;
 /// The hour, local time, a deadline falls at.
 const DUE_HOUR: u32 = 17;
 
-fn account(map: &serde_json::Map<String, Value>) -> Result<&str, &'static str> {
+pub(super) fn account(map: &serde_json::Map<String, Value>) -> Result<&str, &'static str> {
     map.get("accountId")
         .and_then(Value::as_str)
         .filter(|a| a.starts_with("m365:"))
         .ok_or(INVALID)
 }
 
-fn only(params: &Value, keys: &[&str]) -> Result<serde_json::Map<String, Value>, &'static str> {
+pub(super) fn only(
+    params: &Value,
+    keys: &[&str],
+) -> Result<serde_json::Map<String, Value>, &'static str> {
     let map = params.as_object().ok_or(INVALID)?;
     if map.keys().any(|k| !keys.contains(&k.as_str())) {
         return Err(INVALID);
@@ -113,7 +116,7 @@ pub(super) fn deadline_days(today: NaiveDate) -> [(&'static str, &'static str, N
     ]
 }
 
-fn deadlines() -> Vec<Value> {
+pub(super) fn deadlines() -> Vec<Value> {
     let today = Local::now().date_naive();
     deadline_days(today)
         .into_iter()
@@ -161,6 +164,7 @@ pub(super) fn conversations(summaries: &[Value], oldest_first: bool) -> Vec<Valu
                 "snippet": latest["snippet"],
                 "date": latest["date"],
                 "oldest": date(messages[messages.len() - 1]),
+                "dates": messages.iter().rev().map(|s| date(s)).collect::<Vec<_>>(),
                 "count": messages.len(),
                 "unread": messages.iter().any(|s| s["unread"] == true),
                 "categories": latest["categories"],
@@ -331,6 +335,11 @@ pub(super) fn build(
             }
             let client = client_of(&clients, &sender).is_some();
             c["client"] = json!(client);
+            if client {
+                let thread = c["threadId"].as_str().unwrap_or_default().to_owned();
+                let answered = store.last_sent(account, &thread).ok().flatten();
+                c["clock"] = clock(&c["dates"], answered.as_deref(), Local::now().naive_local());
+            }
             c["correspondent"] = json!(written_to.contains(&sender.to_lowercase()));
             if let Some(learned) = &learned {
                 let to = super::history::emails(&c["to"]);
@@ -493,7 +502,7 @@ pub(super) fn restore(decision: &str, detail: &Value) -> Value {
     change
 }
 
-async fn modify(account: &str, ids: &[String], change: &Value) -> Value {
+pub(super) async fn modify(account: &str, ids: &[String], change: &Value) -> Value {
     let mut request = change.clone();
     request["accountId"] = json!(account);
     request["ids"] = json!(ids);
@@ -941,13 +950,75 @@ pub(super) fn new_sender(
         && rule_for(rules, &sender).is_none()
 }
 
+/// A client's response target: one working day.
+pub(super) const CLIENT_TARGET_HOURS: f64 = 8.0;
+/// The working day, local time, Monday to Friday.
+const WORK_START: u32 = 9;
+const WORK_END: u32 = 17;
+
+/// Working hours (Monday to Friday, 09:00 to 17:00) between two local times.
+pub(super) fn working_hours(from: chrono::NaiveDateTime, to: chrono::NaiveDateTime) -> f64 {
+    if to <= from {
+        return 0.0;
+    }
+    let mut total = 0.0;
+    let mut day = from.date();
+    while day <= to.date() {
+        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+            let start = day
+                .and_hms_opt(WORK_START, 0, 0)
+                .unwrap_or_default()
+                .max(from);
+            let end = day.and_hms_opt(WORK_END, 0, 0).unwrap_or_default().min(to);
+            if end > start {
+                total += (end - start).num_seconds() as f64 / 3600.0;
+            }
+        }
+        day = day.succ_opt().unwrap_or(day);
+        if day == NaiveDate::MAX {
+            break;
+        }
+    }
+    total
+}
+
+/// A client conversation's clock: since the oldest message in the Inbox you have not answered
+/// (sent after it), in working hours, and whether that is past the target. `dates` are the
+/// conversation's Inbox messages, oldest first (RFC 3339, UTC); `answered` your last send on it.
+pub(super) fn clock(dates: &Value, answered: Option<&str>, now: chrono::NaiveDateTime) -> Value {
+    let since = dates
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|d| answered.is_none_or(|sent| *d > sent));
+    let Some(since) = since else {
+        return Value::Null;
+    };
+    let Ok(at) = DateTime::parse_from_rfc3339(since) else {
+        return Value::Null;
+    };
+    let hours = working_hours(at.with_timezone(&Local).naive_local(), now);
+    json!({
+        "since": since,
+        "hours": (hours * 10.0).round() / 10.0,
+        "over": hours >= CLIENT_TARGET_HOURS,
+    })
+}
+
 /// Priority order: client conversations first, the one waiting longest first; then the rest,
 /// newest first, as they came.
 pub(super) fn prioritize(list: &mut [Value]) {
     list.sort_by(|a, b| {
         let client = |c: &Value| c["client"] == true;
+        let waiting = |c: &Value| {
+            c["clock"]["since"]
+                .as_str()
+                .or(c["oldest"].as_str())
+                .map(str::to_owned)
+        };
         match (client(a), client(b)) {
-            (true, true) => a["oldest"].as_str().cmp(&b["oldest"].as_str()),
+            (true, true) => waiting(a).cmp(&waiting(b)),
             (true, false) => std::cmp::Ordering::Less,
             (false, true) => std::cmp::Ordering::Greater,
             (false, false) => std::cmp::Ordering::Equal,
@@ -1389,6 +1460,60 @@ mod tests {
             .map(|c| c["threadId"].as_str().unwrap())
             .collect();
         assert_eq!(order, ["client-long", "client-recent", "new", "old"]);
+        // A client answered since their oldest message waits from the first one after your reply.
+        let mut answered = row("client-answered", true, "2026-12-01");
+        answered["clock"] = json!({"since": "2026-12-04T09:00:00Z"});
+        let mut list = vec![row("client-recent", true, "2026-12-03"), answered];
+        prioritize(&mut list);
+        assert_eq!(list[0]["threadId"], "client-recent");
+    }
+
+    #[test]
+    fn a_clients_clock_counts_working_hours_since_the_oldest_message_you_did_not_answer() {
+        let at = |d: u32, h: u32, m: u32| {
+            NaiveDate::from_ymd_opt(2026, 12, d)
+                .unwrap()
+                .and_hms_opt(h, m, 0)
+                .unwrap()
+        };
+        // Mon 7 Dec 2026 is a Monday.
+        assert_eq!(working_hours(at(7, 10, 0), at(7, 12, 30)), 2.5);
+        assert_eq!(working_hours(at(7, 7, 0), at(7, 20, 0)), 8.0);
+        // Friday 16:00 to Monday 10:00: an hour on Friday, an hour on Monday.
+        assert_eq!(working_hours(at(11, 16, 0), at(14, 10, 0)), 2.0);
+        assert_eq!(working_hours(at(12, 10, 0), at(13, 18, 0)), 0.0);
+        assert_eq!(working_hours(at(14, 12, 0), at(7, 12, 0)), 0.0);
+
+        let local = |d: u32, h: u32| {
+            Local
+                .from_local_datetime(&at(d, h, 0))
+                .earliest()
+                .unwrap()
+                .with_timezone(&Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let dates = json!([local(7, 9), local(8, 9), local(8, 13)]);
+        // Never answered: from Monday 09:00 to Tuesday 14:00 is 8 + 5 hours.
+        let open = clock(&dates, None, at(8, 14, 0));
+        assert_eq!(open["hours"], 13.0);
+        assert_eq!(open["over"], true);
+        assert_eq!(open["since"], local(7, 9));
+        // You answered on Monday evening: the wait starts with Tuesday's first message.
+        let answered = local(7, 20);
+        let later = clock(&dates, Some(answered.as_str()), at(8, 14, 0));
+        assert_eq!(
+            (
+                later["since"].clone(),
+                later["hours"].clone(),
+                later["over"].clone()
+            ),
+            (json!(local(8, 9)), json!(5.0), json!(false))
+        );
+        // Answered after everything: nothing waits.
+        assert_eq!(
+            clock(&dates, Some(local(8, 15).as_str()), at(8, 16, 0)),
+            Value::Null
+        );
     }
 
     #[test]

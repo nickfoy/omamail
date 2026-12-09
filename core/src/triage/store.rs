@@ -880,6 +880,138 @@ impl Store {
         })
     }
 
+    /// Your latest decisions (pressed yourself, not undone), one per conversation, newest first:
+    /// on mail from one address or everyone at one domain (`@x.org`) when `who` is given, else
+    /// the latest `per_decision` of each decision across all mail.
+    pub(crate) fn shown_decisions(
+        &self,
+        who: Option<&str>,
+        per_decision: usize,
+        limit: usize,
+    ) -> Result<Vec<Shown>, &'static str> {
+        let who = who.map(|w| w.trim().to_lowercase());
+        let (clause, value) = match who.as_deref().map(|w| (w, w.strip_prefix('@'))) {
+            Some((_, Some(domain))) => (
+                "substr(lower(m.from_email), -length(?1) - 1) = '@' || ?1",
+                domain.to_owned(),
+            ),
+            Some((address, None)) => ("lower(m.from_email) = ?1", address.to_owned()),
+            None => ("?1 = ''", String::new()),
+        };
+        // Each conversation once (its latest decision), then each decision `per_decision` times.
+        let sql = format!(
+            "SELECT from_name, from_email, subject, decision FROM (
+               SELECT *, row_number() OVER (PARTITION BY decision ORDER BY decided_at DESC) AS kth
+               FROM (
+                 SELECT m.from_name, m.from_email, m.subject, d.decision, d.decided_at,
+                   row_number() OVER (PARTITION BY d.account, d.thread_id
+                                      ORDER BY d.decided_at DESC, d.id DESC) AS latest
+                 FROM decisions d
+                 JOIN messages m ON m.account = d.account AND m.id = d.message_id
+                 WHERE {clause} AND d.source = 'you' AND d.undone_at IS NULL
+               ) WHERE latest = 1
+             ) WHERE kth <= ?2 ORDER BY decided_at DESC LIMIT ?3"
+        );
+        self.conn
+            .prepare_cached(&sql)
+            .map_err(failed)?
+            .query_map(params![value, per_decision as i64, limit as i64], |row| {
+                Ok(Shown {
+                    from_name: row.get(0)?,
+                    from_email: row.get(1)?,
+                    subject: row.get(2)?,
+                    decision: row.get(3)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
+
+    /// When you last sent on a conversation, if you have.
+    pub(crate) fn last_sent(
+        &self,
+        account: &str,
+        thread_id: &str,
+    ) -> Result<Option<String>, &'static str> {
+        self.conn
+            .query_row(
+                "SELECT max(date) FROM messages WHERE account = ?1 AND thread_id = ?2 AND folder = 'sent'",
+                params![account, thread_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .map_err(failed)
+    }
+
+    /// The messages of a conversation dated after `after`: `(folder, from_email)` each.
+    pub(crate) fn later_in_thread(
+        &self,
+        account: &str,
+        thread_id: &str,
+        after: &str,
+    ) -> Result<Vec<(String, String)>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT folder, lower(from_email) FROM messages
+                 WHERE account = ?1 AND thread_id = ?2 AND date > ?3",
+            )
+            .map_err(failed)?
+            .query_map(params![account, thread_id, after], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
+
+    /// The Message-IDs (bare, lowercased) of replies sent from Triage, whose follow-up was chosen
+    /// with the send.
+    pub(crate) fn triage_replies(
+        &self,
+        account: &str,
+    ) -> Result<std::collections::HashSet<String>, &'static str> {
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT json_extract(detail, '$.messageId') FROM decisions
+                 WHERE account = ?1 AND decision = 'reply' AND undone_at IS NULL
+                   AND json_extract(detail, '$.messageId') IS NOT NULL",
+            )
+            .map_err(failed)?
+            .query_map(params![account], |row| row.get::<_, String>(0))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|m| {
+                m.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_ascii_lowercase()
+            })
+            .collect())
+    }
+
+    /// Sent messages whose follow-up was decided (any `followup-*` decision not undone).
+    pub(crate) fn follow_ups_decided(
+        &self,
+        account: &str,
+    ) -> Result<std::collections::HashSet<String>, &'static str> {
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT message_id FROM decisions
+                 WHERE account = ?1 AND decision LIKE 'followup-%' AND undone_at IS NULL",
+            )
+            .map_err(failed)?
+            .query_map(params![account], |row| row.get::<_, String>(0))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// Whether a mailbox's past mail has been read, so a sender not in it is new.
     pub(crate) fn history_done(&self, account: &str) -> Result<bool, &'static str> {
         Ok(["sent", "archive"].iter().all(|folder| {
@@ -1009,6 +1141,15 @@ pub(crate) struct SenderStory {
     pub replied: i64,
     pub filed_unread: i64,
     pub decided: Vec<(String, i64)>,
+}
+
+/// One of your decisions, shown to the classifier as an example of how you treat mail.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shown {
+    pub from_name: String,
+    pub from_email: String,
+    pub subject: String,
+    pub decision: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1829,6 +1970,92 @@ mod tests {
             SenderStory::default()
         );
         assert!(store.written_to().unwrap().contains("ann@shop.example"));
+    }
+
+    #[test]
+    fn examples_are_your_own_latest_decisions_one_per_conversation() {
+        let mut store = Store::open_at(&scratch("examples")).unwrap();
+        let account = "m365:me@example.org";
+        let mail = |id: &str, thread: &str, who: &str, subject: &str| Message {
+            thread_id: thread.into(),
+            from_email: who.into(),
+            from_name: "N".into(),
+            subject: subject.into(),
+            ..message(id, "s")
+        };
+        store
+            .put_messages(
+                account,
+                "inbox",
+                &[
+                    mail("1", "a", "ann@shop.example", "Sale"),
+                    mail("2", "b", "ann@shop.example", "Your order"),
+                    mail("3", "c", "bob@shop.example", "Invoice"),
+                    mail("4", "d", "zed@else.example", "Hello"),
+                    mail("5", "e", "zed@else.example", "Again"),
+                    mail("6", "f", "amy@else.example", "Promo"),
+                ],
+            )
+            .unwrap();
+        let mut decide = |thread: &str, id: &str, decision: &str, source: &str| {
+            store
+                .record(
+                    account,
+                    thread,
+                    decision,
+                    source,
+                    &[(id.into(), serde_json::json!({}))],
+                )
+                .unwrap()
+        };
+        decide("a", "1", "reply", "you");
+        decide("a", "1", "noise", "you"); // changed your mind: the later one counts
+        decide("b", "2", "order", "you");
+        decide("c", "3", "bill", "you");
+        decide("d", "4", "reply", "auto"); // not yours
+        let undone = decide("e", "5", "noise", "you");
+        decide("f", "6", "noise", "you");
+        store
+            .conn
+            .execute(
+                "UPDATE decisions SET undone_at = 'x' WHERE id = ?1",
+                [undone[0]],
+            )
+            .unwrap();
+        let ex = |e: &Shown| (e.subject.clone(), e.decision.clone());
+        let ann: Vec<_> = store
+            .shown_decisions(Some("Ann@shop.example"), 9, 9)
+            .unwrap()
+            .iter()
+            .map(ex)
+            .collect();
+        assert_eq!(ann.len(), 2);
+        assert!(ann.contains(&("Sale".into(), "noise".into())));
+        assert!(ann.contains(&("Your order".into(), "order".into())));
+        assert_eq!(
+            store
+                .shown_decisions(Some("@shop.example"), 9, 9)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(
+            store
+                .shown_decisions(Some("zed@else.example"), 9, 9)
+                .unwrap()
+                .is_empty()
+        );
+        // Across all mail: at most one of each decision here.
+        let all: Vec<_> = store
+            .shown_decisions(None, 1, 9)
+            .unwrap()
+            .iter()
+            .map(|e| e.decision.clone())
+            .collect();
+        let mut sorted = all.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["bill", "noise", "order"]);
+        assert_eq!(store.shown_decisions(None, 9, 2).unwrap().len(), 2);
     }
 
     #[test]

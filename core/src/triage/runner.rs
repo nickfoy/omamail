@@ -4,11 +4,14 @@
 //! - files conversations a sender rule covers (`source: rule`) and those in the automatic band
 //!   (`source: auto`, only for decisions you turned automation on for);
 //! - archives the mail of trips that ended before today, keeping `Travel`;
-//! - says what to tell you, once per message: exceptions (from senders you know) and new mail in
-//!   conversations you watch.
+//! - says what to tell you, once per message: exceptions (from senders you know), new mail in
+//!   conversations you watch, and clients waiting past their response target (`clock`).
+//!
+//! It also clears the follow-ups on sent mail that were answered (`followups::sweep`).
 //!
 //! It answers `{filed: [{threadId, decision, source, subject}], notify: [{kind, threadId,
-//! messageId, subject, from, detail}], piles: {decision: count}, needsYou, complete}`. It never
+//! messageId, subject, from, detail}], piles: {decision: count}, needsYou, complete,
+//! followUps: {open, unset, cleared}}`. It never
 //! sends, replies, answers an invitation or acts on a client's mail.
 
 use std::collections::HashMap;
@@ -125,6 +128,10 @@ pub(super) async fn run(params: &Value) -> Result<Value, &'static str> {
         if c["watched"] == true {
             tell("watch", "")?;
         }
+        if c["clock"]["over"] == true {
+            let hours = c["clock"]["hours"].as_f64().unwrap_or_default();
+            tell("clock", &format!("Client waiting {hours:.0} working hours"))?;
+        }
         match c["band"].as_str() {
             Some("pile") => {
                 let decision = c["suggestion"]["decision"].as_str().unwrap_or_default();
@@ -133,9 +140,20 @@ pub(super) async fn run(params: &Value) -> Result<Value, &'static str> {
             _ => needs_you += 1,
         }
     }
+    // Follow-ups whose conversation was answered are cleared; a failure here is no reason the
+    // run fails.
+    let follow_ups = match super::followups::sweep(&account, false).await {
+        Ok(f) => json!({
+            "open": f["open"].as_array().map_or(0, Vec::len),
+            "unset": f["unset"].as_array().map_or(0, Vec::len),
+            "cleared": f["cleared"].as_array().map_or(0, Vec::len),
+        }),
+        Err(_) => Value::Null,
+    };
     Ok(json!({
         "filed": filed,
         "notify": notify,
+        "followUps": follow_ups,
         "piles": piles,
         "needsYou": needs_you,
         "complete": complete,
