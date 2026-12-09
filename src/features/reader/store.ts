@@ -148,6 +148,7 @@ const calendarSaving = signal(false);
 const calendarDone = signal(false);
 const calendarMessage = signal("");
 const saving = signal<Record<string, true>>({});
+const savingAll = signal<{ done: number; total: number } | null>(null);
 const suggestions = signal<EventSuggestion[]>([]);
 const threadDrafts = signal<ThreadDraft[]>([]);
 
@@ -515,8 +516,7 @@ async function displayImage(source: string): Promise<string> {
 
 const MAX_PICTURE_BYTES = 16 * 1024 * 1024;
 
-async function loadAttachmentData(attachment: Images.Attachment): Promise<string> {
-  const at = owner();
+async function loadAttachmentData(attachment: Images.Attachment, at = owner()): Promise<string> {
   const request = attachmentRequest(at.provider, at.sourceId, String(attachment.attachmentId ?? ""));
   if (!request) throw new Error("That attachment is not available");
   const result: any = await call(request.method, { ...request.params, accountId: at.accountId });
@@ -575,6 +575,52 @@ async function saveAttachment(attachment: Images.Attachment): Promise<string> {
     note("That attachment could not be saved");
     return "";
   }
+}
+
+/** "Saved 17 attachments to folder", or how many were not, by name. */
+export function savedAllNote(folder: string, saved: number, failed: string[]): string {
+  const total = saved + failed.length;
+  if (failed.length === 0) return `Saved ${saved === 1 ? "1 attachment" : saved + " attachments"} to ${folder}`;
+  const names = failed.length <= 3 ? ": " + failed.join(", ") : "";
+  return `Saved ${saved} of ${total} attachments to ${folder}. ${failed.length} could not be saved${names}`;
+}
+
+/** Saves every attachment into a folder the user chooses. The message's owner is
+ * taken first, so moving to another message does not stop or redirect the saves. */
+async function saveAllAttachments(files: Images.Attachment[]): Promise<void> {
+  if (untracked(() => savingAll()) || files.length === 0) return;
+  const at = owner();
+  savingAll.set({ done: 0, total: files.length });
+  let folder = "";
+  try {
+    const chosen: any = await call("attachment.chooseFolder", {});
+    folder = String(chosen?.folder ?? "");
+  } catch {
+    savingAll.set(null);
+    note("The folder chooser could not open");
+    return;
+  }
+  if (folder === "") {
+    savingAll.set(null);
+    return;
+  }
+  let saved = 0;
+  const failed: string[] = [];
+  for (const [i, file] of files.entries()) {
+    const name = String(file.filename || "attachment");
+    try {
+      if (String(file.attachmentId ?? "") === "") throw new Error();
+      const data = await loadAttachmentData(file, at);
+      if (data === "") throw new Error();
+      await call("attachment.store", { filename: name, data, open: false, folder });
+      saved++;
+    } catch {
+      failed.push(name);
+    }
+    savingAll.set({ done: i + 1, total: files.length });
+  }
+  savingAll.set(null);
+  note(savedAllNote(folder, saved, failed));
 }
 
 /** Opens an attachment in another application: the backend stores it in
@@ -1262,6 +1308,8 @@ export const reader = {
   // Attachments
   saving: (id: string) => saving()[id] === true,
   saveAttachment,
+  savingAll: () => savingAll(),
+  saveAllAttachments,
   openAttachment,
   openPicture,
   // Links
