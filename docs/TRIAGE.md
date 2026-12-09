@@ -182,6 +182,36 @@ They feed:
 The ledger lives in the local store; the Outlook flags on Sent Items mirror its
 open items so they show on the phone.
 
+### Commitment ledger (built, phase 5 slice 3)
+
+- **What is read:** every send to someone else, and Inbox mail OpenAI read as
+  Reply, Act or Watch or that comes from a client, from the last 14 days. Each
+  message is read once (store schema v5, `commitment_reads`), up to 30 per
+  runner pass. Reading uses OpenAI's Responses API (`gpt-6-luna`, structured
+  output), because the Decisions API can only pick one answer from a list.
+- **Each promise:** who, what (under 12 words), when it is due (the end of
+  that working day, 17:00) and the message it came from, in the existing
+  `commitments` table. Promises are either *owe* (you promised it, or were
+  asked for it with a date) or *waiting* (they promised you, or you asked).
+- **Commitments tab:** per mailbox, *I owe*, then *Waiting on them*, each
+  grouped Overdue / Due today / Later / No date. Each row has **Reply…** (owe)
+  or **Nudge…** (waiting), which open a reply to everyone in the composer,
+  plus **Extend…**, **Done** and **Not a promise**, each with Undo. Done
+  promises stay listed for a week with **Reopen**.
+- **Nothing closes on its own:** when the conversation moved on since (you
+  wrote again on one you owe; they wrote back on one you wait on), the row asks
+  "Done?" and Done becomes the main button.
+- **Suggestions:**
+  - on *Sent without a follow-up*, a send with a promise gets a one-press
+    button ("You owe them · Thu 10"); an undated one defaults to Friday;
+  - in Triage, a pause in typing a reply reads the draft, and the Send button
+    takes the follow-up it implies (what you promise, else what you ask),
+    until you choose one yourself.
+- **Nothing is set in Outlook without you:** sends made outside Triage get a
+  suggestion, never a flag.
+- **Not yet:** the morning brief, fulfilment detection ("attached is the
+  quote"), chaser texts, Delegate.
+
 ## Archiving is naked
 
 R07. Whenever Omamail archives a conversation, for any reason, its follow-up
@@ -981,7 +1011,11 @@ machine. AI work sends conversation content to the AI provider Omamail is set
 to use, as the existing assistant does; delegated work sends the conversation to
 Hermes. With a key set, each new conversation's sender, subject and first 2,000
 characters also go to OpenAI's Decisions API (see "Classifier"), with the
-sender, subject and decision of a few of your past decisions as examples. A setting can restrict AI work per mailbox.
+sender, subject and decision of a few of your past decisions as examples. The
+commitment ledger sends the people, subject, date and first 4,000 characters
+of your sends and of people's Inbox mail from the last 14 days to OpenAI's
+Responses API, once per message; a reply you are writing in Triage is sent
+too, after a pause in typing. A setting can restrict AI work per mailbox.
 
 ## Phases
 
@@ -1068,6 +1102,11 @@ what makes piles and automation useful within days rather than weeks.
 - 2026-12-07: OpenAI is shown your own past decisions as examples (option 3 of
   four ways to teach it). "Not these" keeps its name. iOS is left for now; the
   Omarchy desktop app is the focus.
+- 2026-12-08: Commitment ledger answers: read sent mail and people's mail
+  (not Noise, Digest, Orders, Finance or the Screener), last 14 days; OpenAI
+  extracts the promises; store schema v5 approved (backup
+  `triage.sqlite3.v4-backup`); for sends outside Triage the ledger only
+  suggests, nothing is flagged without you.
 - 2026-12-05: Added the Daily Digest for newsletters and AI news, summarized
   by the AI for the end of the day.
 

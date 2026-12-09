@@ -7,11 +7,12 @@
 //! - says what to tell you, once per message: exceptions (from senders you know), new mail in
 //!   conversations you watch, and clients waiting past their response target (`clock`).
 //!
-//! It also clears the follow-ups on sent mail that were answered (`followups::sweep`).
+//! It also clears the follow-ups on sent mail that were answered (`followups::sweep`), and
+//! reads new mail for the commitment ledger (`ledger::ensure`).
 //!
 //! It answers `{filed: [{threadId, decision, source, subject}], notify: [{kind, threadId,
 //! messageId, subject, from, detail}], piles: {decision: count}, needsYou, complete,
-//! followUps: {open, unset, cleared}}`. It never
+//! followUps: {open, unset, cleared}, commitmentsRead}`. It never
 //! sends, replies, answers an invitation or acts on a client's mail.
 
 use std::collections::HashMap;
@@ -150,10 +151,13 @@ pub(super) async fn run(params: &Value) -> Result<Value, &'static str> {
         }),
         Err(_) => Value::Null,
     };
+    // Promises in new mail go in the ledger (a few each pass; nothing changes in Outlook).
+    let commitments = super::ledger::ensure(&account).await;
     Ok(json!({
         "filed": filed,
         "notify": notify,
         "followUps": follow_ups,
+        "commitmentsRead": commitments,
         "piles": piles,
         "needsYou": needs_you,
         "complete": complete,

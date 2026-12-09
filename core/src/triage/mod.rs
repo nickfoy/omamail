@@ -8,6 +8,7 @@ mod followups;
 mod history;
 mod kinds;
 mod learn;
+mod ledger;
 mod queue;
 mod runner;
 pub(crate) mod store;
@@ -48,6 +49,9 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.classifierReread" => classify::reread(params),
         "triage.followUps" => Box::pin(followups::follow_ups(params)).await,
         "triage.followUpSet" => Box::pin(followups::set(params)).await,
+        "triage.commitments" => Box::pin(ledger::commitments(params)).await,
+        "triage.commitmentSet" => Box::pin(ledger::set(params)).await,
+        "triage.draftCommitment" => Box::pin(ledger::draft(params)).await,
         _ => Err("method_not_found"),
     }
 }

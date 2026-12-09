@@ -238,7 +238,7 @@ fn credential() -> CredentialKey {
 }
 
 /// The key, read from the credential store the first time.
-async fn key() -> Option<Zeroizing<String>> {
+pub(super) async fn key() -> Option<Zeroizing<String>> {
     if let Some(known) = state().key.clone() {
         return known;
     }
@@ -289,7 +289,7 @@ pub(super) fn of(account: &str, message: &str) -> Option<Classified> {
     state().done.get(&id(account, message)).cloned()
 }
 
-fn clip(text: &str, limit: usize) -> String {
+pub(super) fn clip(text: &str, limit: usize) -> String {
     let text = text.trim();
     match text.char_indices().nth(limit) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -387,7 +387,7 @@ pub(super) fn parse(answer: &Value) -> Result<Classified, String> {
     })
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub(super) fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
         .build()
@@ -395,7 +395,7 @@ fn client() -> Result<reqwest::Client, String> {
 }
 
 /// Why a status failed, in words; the key is never part of it.
-fn failure(status: reqwest::StatusCode, body: &Value) -> String {
+pub(super) fn failure(status: reqwest::StatusCode, body: &Value) -> String {
     let said = clip(
         body["error"]["message"].as_str().unwrap_or_default(),
         ERROR_LIMIT,

@@ -22,6 +22,8 @@ export interface FollowUpItem {
   sentAt: string | null;
   /** Why it was cleared, for one cleared this time. */
   reason?: string | null;
+  /** For a send with none: the follow-up the commitment ledger read in it. */
+  suggestion?: { kind: FollowUpKind; due: string | null; what: string } | null;
 }
 
 export interface FollowUps {

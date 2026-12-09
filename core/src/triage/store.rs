@@ -207,6 +207,16 @@ CREATE TABLE verdicts (
     PRIMARY KEY (account, message_id)
 );
 "#,
+    r#"
+-- Version 5: which messages the commitment ledger has read, so none is sent to the AI twice.
+CREATE TABLE commitment_reads (
+    account     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    found       INTEGER NOT NULL,
+    read_at     TEXT NOT NULL,
+    PRIMARY KEY (account, message_id)
+);
+"#,
 ];
 
 /// One message's header copy, as the history import writes it.
@@ -227,6 +237,53 @@ pub(crate) struct Message {
     pub flag_status: String,
     pub flag_due: Option<String>,
     pub categories: Vec<String>,
+}
+
+/// A promise in the ledger: `owe` (the owner promised it) or `waiting` (someone promised the
+/// owner, or the owner asked and waits), with the subject and date of the message it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Commitment {
+    pub id: i64,
+    pub thread_id: String,
+    pub message_id: String,
+    pub direction: String,
+    pub who: String,
+    pub what: String,
+    pub due_at: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub closed_at: Option<String>,
+    pub subject: String,
+    pub source_date: Option<String>,
+}
+
+/// A promise found in a message, before it is in the ledger.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Found {
+    pub direction: String,
+    pub who: String,
+    pub what: String,
+    pub due_at: Option<String>,
+}
+
+const COMMITMENT_COLUMNS: &str = "c.id, c.thread_id, c.message_id, c.direction, c.who, c.what,
+    c.due_at, c.status, c.created_at, c.closed_at, coalesce(m.subject, ''), m.date";
+
+fn commitment_row(row: &rusqlite::Row) -> rusqlite::Result<Commitment> {
+    Ok(Commitment {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        message_id: row.get(2)?,
+        direction: row.get(3)?,
+        who: row.get(4)?,
+        what: row.get(5)?,
+        due_at: row.get(6)?,
+        status: row.get(7)?,
+        created_at: row.get(8)?,
+        closed_at: row.get(9)?,
+        subject: row.get(10)?,
+        source_date: row.get(11)?,
+    })
 }
 
 /// Where the history import of one folder stands.
@@ -1010,6 +1067,142 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
         Ok(rows.into_iter().collect())
+    }
+
+    /// Messages of `folder` dated from `since` that the ledger has not read, newest first.
+    pub(crate) fn ledger_unread(
+        &self,
+        account: &str,
+        folder: &str,
+        since: &str,
+        limit: usize,
+    ) -> Result<Vec<Message>, &'static str> {
+        let ids: Vec<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT m.id FROM messages m
+                 WHERE m.account = ?1 AND m.folder = ?2 AND m.date >= ?3
+                   AND NOT EXISTS (SELECT 1 FROM commitment_reads r
+                                   WHERE r.account = m.account AND r.message_id = m.id)
+                 ORDER BY m.date DESC LIMIT ?4",
+            )
+            .map_err(failed)?
+            .query_map(params![account, folder, since, limit as i64], |row| {
+                row.get(0)
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)?;
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(m) = self.message(account, &id)? {
+                found.push(m);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Puts the promises found in one message in the ledger and marks it read, once: a message
+    /// read before adds nothing. Answers whether it was new.
+    pub(crate) fn save_commitments(
+        &mut self,
+        account: &str,
+        message: &Message,
+        found: &[Found],
+    ) -> Result<bool, &'static str> {
+        let tx = self.conn.transaction().map_err(failed)?;
+        let at = now();
+        let new = tx
+            .execute(
+                "INSERT OR IGNORE INTO commitment_reads (account, message_id, found, read_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![account, message.id, found.len() as i64, at],
+            )
+            .map_err(failed)?
+            == 1;
+        if new {
+            let mut put = tx
+                .prepare_cached(
+                    "INSERT INTO commitments (account, thread_id, message_id, direction, who, what,
+                                              due_at, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .map_err(failed)?;
+            for f in found {
+                put.execute(params![
+                    account,
+                    message.thread_id,
+                    message.id,
+                    f.direction,
+                    f.who,
+                    f.what,
+                    f.due_at,
+                    at
+                ])
+                .map_err(failed)?;
+            }
+        }
+        tx.commit().map_err(failed)?;
+        Ok(new)
+    }
+
+    /// A mailbox's open promises, and those closed since `closed_since`: due first, undated last.
+    pub(crate) fn commitments(
+        &self,
+        account: &str,
+        closed_since: &str,
+    ) -> Result<Vec<Commitment>, &'static str> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT {COMMITMENT_COLUMNS} FROM commitments c
+                 LEFT JOIN messages m ON m.account = c.account AND m.id = c.message_id
+                 WHERE c.account = ?1 AND (c.status = 'open' OR c.closed_at >= ?2)
+                 ORDER BY c.due_at IS NULL, c.due_at, c.created_at, c.id"
+            ))
+            .map_err(failed)?
+            .query_map(params![account, closed_since], commitment_row)
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn commitment(
+        &self,
+        account: &str,
+        id: i64,
+    ) -> Result<Option<Commitment>, &'static str> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {COMMITMENT_COLUMNS} FROM commitments c
+                     LEFT JOIN messages m ON m.account = c.account AND m.id = c.message_id
+                     WHERE c.account = ?1 AND c.id = ?2"
+                ),
+                params![account, id],
+                commitment_row,
+            )
+            .optional()
+            .map_err(failed)
+    }
+
+    /// Sets a promise's status (`open`, `done` or `dropped`) and due date.
+    pub(crate) fn set_commitment(
+        &self,
+        account: &str,
+        id: i64,
+        status: &str,
+        due_at: Option<&str>,
+    ) -> Result<bool, &'static str> {
+        let closed = (status != "open").then(now);
+        Ok(self
+            .conn
+            .execute(
+                "UPDATE commitments SET status = ?3, due_at = ?4, closed_at = ?5
+                 WHERE account = ?1 AND id = ?2",
+                params![account, id, status, due_at, closed],
+            )
+            .map_err(failed)?
+            == 1)
     }
 
     /// Whether a mailbox's past mail has been read, so a sender not in it is new.
@@ -2146,6 +2339,89 @@ mod tests {
         assert_eq!(
             store.history().unwrap(),
             vec![(account.into(), "sent".into(), finished, 1)]
+        );
+    }
+
+    #[test]
+    fn the_ledger_reads_each_message_once_and_keeps_its_promises_until_closed() {
+        let mut store = Store::open_at(&scratch("ledger")).unwrap();
+        let account = "m365:me@example.org";
+        let sent = Message {
+            date: Some("2026-12-07T10:00:00.000Z".into()),
+            ..message("s1", "Quote")
+        };
+        let old = Message {
+            date: Some("2026-11-01T10:00:00.000Z".into()),
+            ..message("s0", "Old")
+        };
+        store
+            .put_messages(account, "sent", &[sent.clone(), old])
+            .unwrap();
+        let since = "2026-11-24T00:00:00Z";
+        let unread = store.ledger_unread(account, "sent", since, 10).unwrap();
+        assert_eq!(
+            unread.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["s1"]
+        );
+
+        let promise = Found {
+            direction: "owe".into(),
+            who: "Bob".into(),
+            what: "Send the revised quote".into(),
+            due_at: Some("2026-12-10T17:00:00Z".into()),
+        };
+        assert!(
+            store
+                .save_commitments(account, &sent, &[promise.clone()])
+                .unwrap()
+        );
+        // Read again (a second pass racing the first): nothing is added twice.
+        assert!(!store.save_commitments(account, &sent, &[promise]).unwrap());
+        assert!(
+            store
+                .ledger_unread(account, "sent", since, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        let open = store.commitments(account, "2026-12-01T00:00:00Z").unwrap();
+        assert_eq!(open.len(), 1);
+        let c = &open[0];
+        assert_eq!(
+            (c.direction.as_str(), c.who.as_str(), c.status.as_str()),
+            ("owe", "Bob", "open")
+        );
+        assert_eq!((c.subject.as_str(), c.thread_id.as_str()), ("Quote", "t1"));
+        assert_eq!(c.source_date.as_deref(), Some("2026-12-07T10:00:00.000Z"));
+
+        assert!(
+            store
+                .set_commitment(account, c.id, "done", c.due_at.as_deref())
+                .unwrap()
+        );
+        let done = store.commitment(account, c.id).unwrap().unwrap();
+        assert!(done.closed_at.is_some());
+        // Closed before `closed_since`: no longer listed.
+        assert!(
+            store
+                .commitments(account, "2999-01-01T00:00:00Z")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.set_commitment(account, c.id, "open", None).unwrap());
+        let reopened = store.commitment(account, c.id).unwrap().unwrap();
+        assert_eq!(
+            (
+                reopened.status.as_str(),
+                reopened.due_at,
+                reopened.closed_at
+            ),
+            ("open", None, None)
+        );
+        assert!(
+            !store
+                .set_commitment("m365:other@example.org", c.id, "done", None)
+                .unwrap()
         );
     }
 }

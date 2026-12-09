@@ -10,6 +10,7 @@ import {
   orderSections, pretriage, replayAt, STATUS_WORDS,
   type AutomationSetting, type DigestEntry, type DigestStory, type DigestTopic, type Filed, type OrderLine,
 } from "./pretriage";
+import { commitments, commitmentSections, type Commitment, type CommitmentDirection, type CommitmentSection } from "./commitments";
 import { followUps, followUpSections, type FollowUpItem, type FollowUpKind } from "./followups";
 import { byDomain, triage, type Conversation, type Deadline, type Pile } from "./store";
 
@@ -618,14 +619,27 @@ function OpenFollowUp(props: { accountId: string; item: FollowUpItem; deadlines:
 function UnsetFollowUp(props: { accountId: string; item: FollowUpItem; deadlines: Deadline[] }) {
   const picking = signal<FollowUpKind | null>(null);
   const item = () => props.item;
+  const suggested = () => item().suggestion ?? null;
+  // A promise with no date is followed up at the end of this week.
+  const suggestedDue = () => suggested()?.due ?? props.deadlines.find((d) => d.id === "thisWeek")?.due ?? null;
   return (
     <View testID={`triage-sent-${item().id}`} class={cx("py-2 border-b", LINE.divider)}>
       <View class="flex-row items-center gap-3">
         <View class="flex-1">
           <Text class={TEXT.captionStrong}>{recipients(item())}</Text>
           <Text class={TEXT.body}>{item().subject}</Text>
-          <Text class={TEXT.caption}>{item().sentAt ? `sent ${day(item().sentAt)}` : ""}</Text>
+          <Text class={TEXT.caption}>
+            {[item().sentAt ? `sent ${day(item().sentAt)}` : "", suggested() ? `You wrote: ${suggested()!.what}` : ""].filter(Boolean).join(" · ")}
+          </Text>
         </View>
+        <If when={suggested() !== null && suggestedDue() !== null}>
+          <Button
+            testID={`triage-sent-suggested-${item().id}`}
+            variant="primary"
+            label={`${KIND_WORDS[suggested()!.kind]} · ${day(suggestedDue())}`}
+            onPress={() => void followUps.set(props.accountId, item(), suggested()!.kind, suggestedDue()!)}
+          />
+        </If>
         <Button testID={`triage-sent-waiting-${item().id}`} label="Waiting on them..." onPress={() => picking.set("waiting")} />
         <Button testID={`triage-sent-owe-${item().id}`} label="I owe them..." onPress={() => picking.set("owe")} />
         <Button testID={`triage-sent-none-${item().id}`} variant="ghost" label="No follow-up" onPress={() => void followUps.set(props.accountId, item(), "none")} />
@@ -699,6 +713,164 @@ export function FollowUpsView() {
             </Each>
             <Text class={TEXT.caption}>Undo is in Auto-triaged.</Text>
           </View>
+        </If>
+      </View>
+    </Scroll>
+  );
+}
+
+const DIRECTION_WORDS: Record<CommitmentDirection, string> = { owe: "You owe", waiting: "They owe you" };
+
+/** One promise: who, what, when, and the mail it came from, so a misreading shows. */
+function OpenCommitment(props: { accountId: string; item: Commitment; deadlines: Deadline[]; overdue: boolean }) {
+  const extending = signal(false);
+  const item = () => props.item;
+  const when = () =>
+    [
+      item().due ? `due ${day(item().due)}` : "no date given",
+      item().subject ? `from "${item().subject}"` : "",
+      item().sourceDate ? day(item().sourceDate) : "",
+    ].filter(Boolean).join(" · ");
+  return (
+    <View testID={`triage-commitment-${item().id}`} class={cx("py-2 border-b", LINE.divider)}>
+      <View class="flex-row items-center gap-3">
+        <View class="flex-1">
+          <Text class={TEXT.captionStrong}>{`${DIRECTION_WORDS[item().direction]} · ${item().who || "someone"}`}</Text>
+          <Text class={TEXT.body}>{item().what}</Text>
+          <Text class={props.overdue ? cx(TYPE.sm, TEXT.danger) : TEXT.caption}>{when()}</Text>
+          <If when={item().answered}>
+            <Text testID={`triage-commitment-answered-${item().id}`} class={TEXT.caption}>
+              {item().direction === "owe" ? "You wrote on this conversation since. Done?" : "They wrote back since. Done?"}
+            </Text>
+          </If>
+        </View>
+        <Button
+          testID={`triage-commitment-reply-${item().id}`}
+          variant={props.overdue && !item().answered ? "primary" : "default"}
+          label={item().direction === "owe" ? "Reply..." : "Nudge..."}
+          onPress={() => commitments.reply(props.accountId, item())}
+        />
+        <Button testID={`triage-commitment-extend-${item().id}`} label="Extend..." onPress={() => extending.set(!extending())} />
+        <Button
+          testID={`triage-commitment-done-${item().id}`}
+          variant={item().answered ? "primary" : "default"}
+          label="Done"
+          onPress={() => void commitments.set(props.accountId, item(), { status: "done" })}
+        />
+        <Button
+          testID={`triage-commitment-drop-${item().id}`}
+          variant="ghost"
+          label="Not a promise"
+          onPress={() => void commitments.set(props.accountId, item(), { status: "dropped" })}
+        />
+      </View>
+      <If when={extending()}>
+        <DuePicker
+          id={`c${item().id}`}
+          deadlines={props.deadlines}
+          prompt="Due by"
+          onPick={(due) => {
+            extending.set(false);
+            void commitments.set(props.accountId, item(), { due });
+          }}
+          onCancel={() => extending.set(false)}
+        />
+      </If>
+    </View>
+  );
+}
+
+function CommitmentGroup(props: { accountId: string; title: string; testID: string; sections: CommitmentSection[]; deadlines: Deadline[]; empty: string }) {
+  return (
+    <View testID={props.testID} class="gap-1 pt-2">
+      <Text class={TEXT.title}>{props.title}</Text>
+      <If when={props.sections.length === 0}>
+        <Text class={TEXT.caption}>{props.empty}</Text>
+      </If>
+      <Each of={props.sections} key={(s: CommitmentSection) => s.title}>
+        {(s: () => CommitmentSection) => (
+          <View class="gap-1 pt-2">
+            <Text class={TEXT.section}>{`${s().title} (${s().items.length})`}</Text>
+            <Each of={s().items} key={(c: Commitment) => String(c.id)}>
+              {(c: () => Commitment) => (
+                <OpenCommitment accountId={props.accountId} item={c()} deadlines={props.deadlines} overdue={s().title === "Overdue"} />
+              )}
+            </Each>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+export function CommitmentsView() {
+  const accountId = () => triage.accountId();
+  const found = () => commitments.of(accountId());
+  const now = () => new Date();
+  return (
+    <Scroll testID="triage-commitments" class="flex-1">
+      <View class="px-6 py-4 gap-3">
+        <View class="flex-row items-center gap-3">
+          <Text class={cx(TEXT.title, "flex-1")}>Commitments</Text>
+          <Button variant="ghost" label="Refresh" onPress={() => commitments.refresh(accountId())} />
+        </View>
+        <Text class={TEXT.caption}>
+          Promises OpenAI read in your sent mail and in people's mail from the last two weeks: what you owe, and what you are
+          owed. Nothing here changes Outlook. Reply and Nudge open the composer.
+        </Text>
+        <If when={!found().reading.configured}>
+          <Text testID="triage-commitments-no-key" class={TEXT.body}>Add an OpenAI key in Rules & automation to read promises from your mail.</Text>
+        </If>
+        <If when={found().reading.pending > 0}>
+          <Text testID="triage-commitments-reading" class={TEXT.caption}>
+            {`Reading ${found().reading.pending === 1 ? "1 more message" : `${found().reading.pending}+ more messages`} for promises. Refresh in a minute.`}
+          </Text>
+        </If>
+        <If when={found().reading.error}>
+          <Text testID="triage-commitments-reading-error" class={cx(TYPE.sm, TEXT.danger)}>{`Last read failed: ${found().reading.error}`}</Text>
+        </If>
+        <If when={found().state === "loading" && found().open.length === 0}>
+          <ListSkeleton testID="triage-commitments-loading" />
+        </If>
+        <If when={found().state === "error"}>
+          <Text testID="triage-commitments-error" class={TEXT.caption}>The ledger could not be read. Refresh to try again.</Text>
+        </If>
+        <If when={found().state === "ready"}>
+          <CommitmentGroup
+            accountId={accountId()}
+            testID="triage-commitments-owe"
+            title="I owe"
+            sections={commitmentSections(found().open, "owe", now())}
+            deadlines={found().deadlines}
+            empty="Nothing you promised is open."
+          />
+          <CommitmentGroup
+            accountId={accountId()}
+            testID="triage-commitments-waiting"
+            title="Waiting on them"
+            sections={commitmentSections(found().open, "waiting", now())}
+            deadlines={found().deadlines}
+            empty="Nobody owes you anything right now."
+          />
+          <If when={found().done.length > 0}>
+            <View testID="triage-commitments-done" class="gap-1 pt-4">
+              <Text class={TEXT.section}>{`Done this week (${found().done.length})`}</Text>
+              <Each of={found().done} key={(c: Commitment) => String(c.id)}>
+                {(c: () => Commitment) => (
+                  <View class="flex-row items-center gap-3">
+                    <Text class={cx(TEXT.caption, "flex-1")}>{`${DIRECTION_WORDS[c().direction]} · ${c().who}: ${c().what}`}</Text>
+                    <Button
+                      testID={`triage-commitment-reopen-${c().id}`}
+                      size="small"
+                      variant="ghost"
+                      label="Reopen"
+                      onPress={() => void commitments.set(accountId(), c(), { status: "open" })}
+                    />
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
         </If>
       </View>
     </Scroll>

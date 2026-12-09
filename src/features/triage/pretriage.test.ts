@@ -105,3 +105,17 @@ test("open follow-ups are grouped overdue, due today and later, soonest first", 
   expect(set.open.map((i) => [i.id, i.kind, i.due])).toEqual([["a", "waiting", at(9)], ["b", "owe", at(17)]]);
   expect(applied(lists, lists.open[0], "done").open).toEqual([]);
 });
+
+test("commitments are grouped by when they are due, one direction at a time, undated last", async () => {
+  const { commitmentSections } = await import("./commitments");
+  const now = new Date(2026, 11, 8, 12, 0);
+  const at = (d: number, h = 17) => new Date(2026, 11, d, h).toISOString();
+  const c = (id: number, direction: "owe" | "waiting", due: string | null) => ({
+    id, threadId: "t", messageId: "m", direction, who: "Ann", what: "x", due, subject: "", sourceDate: null, status: "open" as const, answered: false,
+  });
+  const sections = commitmentSections([c(1, "owe", at(9)), c(2, "owe", null), c(3, "owe", at(8)), c(4, "owe", at(7)), c(5, "waiting", at(7))], "owe", now);
+  expect(sections.map((s) => [s.title, s.items.map((i) => i.id)])).toEqual([
+    ["Overdue", [4]], ["Due today", [3]], ["Later", [1]], ["No date", [2]],
+  ]);
+  expect(commitmentSections([c(5, "waiting", at(7))], "owe", now)).toEqual([]);
+});
