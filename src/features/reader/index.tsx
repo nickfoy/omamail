@@ -132,7 +132,7 @@ function Attachments(props: { onOpen: (attachment: Images.Attachment) => void })
   return (
     <If when={files().length > 0}>
       <View testID="attachments" class="gap-1">
-        <View class="flex-row">
+        <View class="flex-row gap-2">
           {/* ui's outlined ToolButton, so its box is the edge on the page's
               spine (with the header above and the panel below), open or
               closed: a ghost would leave its paperclip floating with no edge. */}
@@ -144,6 +144,17 @@ function Attachments(props: { onOpen: (attachment: Images.Attachment) => void })
             selected={expanded()}
             onPress={() => expanded.set(!expanded())}
           />
+          <If when={files().length > 0}>
+            <ToolButton
+              testID="attachment-save-all"
+              outline
+              icon="download"
+              label={reader.savingAll() ? `Saving ${reader.savingAll()!.done} of ${reader.savingAll()!.total}...` : files().length === 1 ? "Save to..." : "Save all..."}
+              accessibilityLabel={files().length === 1 ? "Save the attachment to a folder you choose" : "Save all attachments to a folder you choose"}
+              loading={reader.savingAll() !== null}
+              onPress={() => void reader.saveAllAttachments(files())}
+            />
+          </If>
         </View>
         <If when={expanded()}>
           <View class={cx(LINE.border, RADIUS, sizedBox("max-h-48", "max-h", 192))}>

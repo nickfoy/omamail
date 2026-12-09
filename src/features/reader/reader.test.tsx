@@ -3,6 +3,7 @@
 // unsubscribe. The harness opens message `m1` of one Gmail account.
 import { expect, open, test } from "nsh/test";
 import * as Calendar from "../../mail/message/calendar";
+import { savedAllNote } from "./store";
 import { ICS, RESOURCE, TINY_PNG, render } from "./fixtures/sample";
 
 /** window.json as the stand-in backend holds it, by file name. */
@@ -200,6 +201,57 @@ test("an attachment that is not a picture is stored privately for opening, then 
   await app.waitUntil(() => log.some((r) => r.method === "Backend.openDownload"));
   expect(log.find((r) => r.method === "attachment.store")!.params).toMatchObject({ filename: "report.pdf", data: "UERG", open: true });
   expect(log.find((r) => r.method === "Backend.openDownload")!.params).toBe("/run/user/1000/omamail-attachment-4242-0/report.pdf");
+});
+
+test("Save all asks for a folder, then saves every attachment into it and says which could not be saved", async () => {
+  const resource = {
+    ...RESOURCE,
+    nativeContent: {
+      ...RESOURCE.nativeContent,
+      attachments: [
+        { filename: "report.pdf", mimeType: "application/pdf", size: 2048, attachmentId: "a1" },
+        { filename: "notes.docx", mimeType: "application/octet-stream", size: 1024, attachmentId: "a2" },
+        { filename: "gone.docx", mimeType: "application/octet-stream", size: 1024, attachmentId: "a3" },
+      ],
+    },
+  };
+  const { app, log } = await openReader({}, resource, {
+    "attachment.chooseFolder": () => ({ folder: "/home/jane/Projects/Aeromist" }),
+    "gmail.attachment": (p: any) => ({ data: p.attachmentId === "a3" ? "" : "UERG" }),
+    "attachment.store": (p: any) => ({ path: p.folder + "/" + p.filename }),
+  });
+  await app.press("id:attachment-save-all");
+  await app.waitUntil(() => log.filter((r) => r.method === "gmail.attachment").length === 3);
+  await app.waitFor("text:Save all...");
+  const stored = log.filter((r) => r.method === "attachment.store").map((r) => r.params);
+  expect(stored.map((p) => p.filename)).toEqual(["report.pdf", "notes.docx"]);
+  expect(stored.every((p) => p.folder === "/home/jane/Projects/Aeromist" && p.open === false)).toBe(true);
+});
+
+test("Save all's note says where, and names what could not be saved", () => {
+  expect(savedAllNote("/home/jane/Aeromist", 17, [])).toBe("Saved 17 attachments to /home/jane/Aeromist");
+  expect(savedAllNote("/f", 1, [])).toBe("Saved 1 attachment to /f");
+  expect(savedAllNote("/f", 2, ["gone.docx"])).toBe("Saved 2 of 3 attachments to /f. 1 could not be saved: gone.docx");
+  expect(savedAllNote("/f", 0, ["a", "b", "c", "d"])).toBe("Saved 0 of 4 attachments to /f. 4 could not be saved");
+});
+
+test("Save all saves nothing when the folder choice is cancelled", async () => {
+  const two = { ...RESOURCE, nativeContent: { ...RESOURCE.nativeContent, attachments: [...RESOURCE.nativeContent.attachments, { filename: "b.pdf", mimeType: "application/pdf", size: 10, attachmentId: "a2" }] } };
+  const { app, log } = await openReader({}, two, { "attachment.chooseFolder": () => ({ folder: null }) });
+  await app.press("id:attachment-save-all");
+  await app.waitUntil(() => log.some((r) => r.method === "attachment.chooseFolder"));
+  await app.waitFor("text:Save all...");
+  expect(log.some((r) => r.method === "gmail.attachment" || r.method === "attachment.store")).toBe(false);
+});
+
+test("a single attachment is offered Save to..., which saves it into the folder chosen", async () => {
+  const { app, log } = await openReader({}, RESOURCE, {
+    "attachment.chooseFolder": () => ({ folder: "/home/jane/Contracts" }),
+    "attachment.store": (p: any) => ({ path: p.folder + "/" + p.filename }),
+  });
+  await app.press("text:Save to...");
+  await app.waitUntil(() => log.some((r) => r.method === "attachment.store"));
+  expect(log.find((r) => r.method === "attachment.store")!.params).toMatchObject({ filename: "report.pdf", folder: "/home/jane/Contracts", open: false });
 });
 
 test("an invitation on IMAP is answered with an RFC 5546 reply, sent on the press", async () => {

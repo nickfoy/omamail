@@ -91,6 +91,7 @@ pub const ALL: &[&str] = &[
     "attachment.store",
     "attachment.storeUpload",
     "attachment.image",
+    "attachment.chooseFolder",
     "public.image",
     "public.unsubscribe",
     "calendar.request",
