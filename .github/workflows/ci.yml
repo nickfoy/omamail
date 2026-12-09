@@ -90,6 +90,12 @@ jobs:
           echo "$(curl -fsSL "$base/nsh-linux-x86_64.tar.gz.sha256" | awk '{print $1}')  $work/nsh.tar.gz" | sha256sum -c -
           tar -xzf "$work/nsh.tar.gz" -C "$HOME"
           echo "$HOME/nsh/bin" >> "$GITHUB_PATH"
+      # nsh-core 0.9.0 reached crates.io before NSH 0.9 shipped, and nsh-icon asks for
+      # `nsh-core >= 0.7`: a fresh resolve builds 0.9 beside NSH 0.8's own copy and fails.
+      # Start from the lock of a working NSH 0.8 build until the app moves to NSH 0.9.
+      - name: Pin NSH 0.8's crates
+        shell: bash
+        run: mkdir -p .nsh/rust && cp .github/nsh-rust.lock .nsh/rust/Cargo.lock
       - run: nsh --version
       - run: nsh check
       - run: node scripts/check-keys.ts
