@@ -144,13 +144,13 @@ function Attachments(props: { onOpen: (attachment: Images.Attachment) => void })
             selected={expanded()}
             onPress={() => expanded.set(!expanded())}
           />
-          <If when={files().length > 1}>
+          <If when={files().length > 0}>
             <ToolButton
               testID="attachment-save-all"
               outline
               icon="download"
-              label={reader.savingAll() ? `Saving ${reader.savingAll()!.done} of ${reader.savingAll()!.total}...` : "Save all..."}
-              accessibilityLabel="Save all attachments to a folder you choose"
+              label={reader.savingAll() ? `Saving ${reader.savingAll()!.done} of ${reader.savingAll()!.total}...` : files().length === 1 ? "Save to..." : "Save all..."}
+              accessibilityLabel={files().length === 1 ? "Save the attachment to a folder you choose" : "Save all attachments to a folder you choose"}
               loading={reader.savingAll() !== null}
               onPress={() => void reader.saveAllAttachments(files())}
             />
