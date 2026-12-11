@@ -116,17 +116,24 @@ pub(super) fn deadline_days(today: NaiveDate) -> [(&'static str, &'static str, N
     ]
 }
 
+/// When something due on `day` is due: the end of that working day, local time, as RFC 3339.
+pub(super) fn due_on(day: NaiveDate) -> Option<String> {
+    let at = Local
+        .from_local_datetime(&day.and_hms_opt(DUE_HOUR, 0, 0)?)
+        .earliest()?;
+    Some(
+        at.with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    )
+}
+
 pub(super) fn deadlines() -> Vec<Value> {
     let today = Local::now().date_naive();
     deadline_days(today)
         .into_iter()
         .filter_map(|(id, label, day)| {
-            let at = Local
-                .from_local_datetime(&day.and_hms_opt(DUE_HOUR, 0, 0)?)
-                .earliest()?;
             Some(json!({
-                "id": id, "label": label, "date": day.to_string(),
-                "due": at.with_timezone(&Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "id": id, "label": label, "date": day.to_string(), "due": due_on(day)?,
             }))
         })
         .collect()

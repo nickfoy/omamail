@@ -32,6 +32,8 @@ type Options = {
   piles?: boolean;
   /** OpenAI read conversation 1 as an order; conversation 3 is still being read. */
   openai?: boolean;
+  /** What the commitment ledger reads in a reply being written. */
+  draft?: { kind: "owe" | "waiting"; due: string | null; what: string };
 };
 
 const PILED = { decision: "noise", confidence: 0.85, score: 0.9, reason: "9 of 10 from this sender went unread or to Noise" };
@@ -187,12 +189,30 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
                 { id: "s1", threadId: "ts1", subject: "Quote for the venue", to: ["Ann Lee"], kind: "waiting", due: "2026-01-02T17:00:00Z", sentAt: "2025-12-30T10:00:00Z" },
                 { id: "s2", threadId: "ts2", subject: "Contract draft", to: ["Bob"], kind: "owe", due: "2099-01-02T17:00:00Z", sentAt: "2026-12-05T10:00:00Z" },
               ],
-              unset: [{ id: "s3", threadId: "ts3", subject: "Lunch on Friday?", to: ["Cal"], kind: null, due: null, sentAt: "2026-12-06T09:00:00Z" }],
+              unset: [
+                { id: "s3", threadId: "ts3", subject: "Lunch on Friday?", to: ["Cal"], kind: null, due: null, sentAt: "2026-12-06T09:00:00Z" },
+                { id: "s5", threadId: "ts5", subject: "Booking", to: ["Eve"], kind: null, due: null, sentAt: "2026-12-06T10:00:00Z", suggestion: { kind: "owe", due: "2026-12-09T17:00:00Z", what: "Book the table" } },
+              ],
               cleared: [{ id: "s4", threadId: "ts4", subject: "Invoice 42", to: ["Dee"], kind: "waiting", due: null, sentAt: null, reason: "They replied" }],
               deadlines: DEADLINES,
             } };
           case "triage.followUpSet":
             return { result: { succeededIds: [params.id], failedIds: [], decisionIds: [77], error: null } };
+          case "triage.commitments":
+            return { result: {
+              open: [
+                { id: 1, threadId: "tc1", messageId: "c1", direction: "owe", who: "Ann Lee", what: "Send the revised quote", due: "2026-01-02T17:00:00Z", subject: "Quote", sourceDate: "2025-12-30T10:00:00Z", status: "open", answered: false },
+                { id: 2, threadId: "tc2", messageId: "c2", direction: "waiting", who: "Bob", what: "Confirm the venue", due: "2099-01-02T17:00:00Z", subject: "Venue", sourceDate: "2026-12-05T10:00:00Z", status: "open", answered: true },
+                { id: 3, threadId: "tc3", messageId: "c3", direction: "owe", who: "Cal", what: "Call back about the lease", due: null, subject: "Lease", sourceDate: "2026-12-06T10:00:00Z", status: "open", answered: false },
+              ],
+              done: [{ id: 4, threadId: "tc4", messageId: "c4", direction: "waiting", who: "Dee", what: "Sign the contract", due: null, subject: "Contract", sourceDate: null, status: "done", answered: false }],
+              deadlines: DEADLINES,
+              reading: { configured: true, pending: 3, error: null },
+            } };
+          case "triage.commitmentSet":
+            return { result: { commitment: {}, prior: { status: "open", due: params.id === 1 ? "2026-01-02T17:00:00Z" : null } } };
+          case "triage.draftCommitment":
+            return { result: options.draft ?? { kind: null, due: null, what: null } };
           default:
             return { result: null };
         }
@@ -351,6 +371,30 @@ test("triage Reply can owe a follow-up due today", async () => {
   await app.press("id:triage-send");
   await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
   expect(calls.find((c) => c.method === "triage.replied")!.params.followUp).toEqual({ kind: "owe", due: "2026-12-07T17:00:00Z" });
+});
+
+test("triage Reply takes its follow-up from the promise in the reply, read after a pause", async () => {
+  const { app, calls } = await start({ delivered: true, draft: { kind: "owe", due: "2026-12-08T17:00:00Z", what: "Send the quote" } });
+  await writeReply(app);
+  await app.waitFor("text:Follow-up read from your reply: Send the quote");
+  expect(calls.find((c) => c.method === "triage.draftCommitment")!.params).toMatchObject({
+    accountId: "m365:me@contoso.com", text: "Thanks, Friday works.", to: [{ email: "s1@example.com" }],
+  });
+  await app.press("id:triage-send");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
+  expect(calls.find((c) => c.method === "triage.replied")!.params.followUp).toEqual({ kind: "owe", due: "2026-12-08T17:00:00Z" });
+});
+
+test("triage Reply keeps the follow-up you chose over what the ledger reads", async () => {
+  const { app, calls } = await start({ delivered: true, draft: { kind: "owe", due: "2026-12-08T17:00:00Z", what: "Send the quote" } });
+  await writeReply(app);
+  await app.press("id:triage-follow-up");
+  await app.press("id:triage-follow-today");
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  expect(app.shows("id:triage-follow-from-draft")).toBe(false);
+  await app.press("id:triage-send");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.replied"));
+  expect(calls.find((c) => c.method === "triage.replied")!.params.followUp).toEqual({ kind: "waiting", due: "2026-12-07T17:00:00Z" });
 });
 
 test("triage Reply all copies the other recipients", async () => {
@@ -708,7 +752,7 @@ test("Follow-ups lists what is overdue first, sets a follow-up on a send with a 
   await app.press("id:triage-view-followups");
   await app.waitFor("text:Overdue (1)");
   expect(app.shows("text:Later (1)")).toBe(true);
-  expect(app.shows("text:Sent without a follow-up (1)")).toBe(true);
+  expect(app.shows("text:Sent without a follow-up (2)")).toBe(true);
   expect(app.shows("text:They replied: Invoice 42")).toBe(true);
   // What you owe is answered, not nudged.
   expect(app.shows("id:triage-followup-nudge-s2")).toBe(true);
@@ -721,7 +765,7 @@ test("Follow-ups lists what is overdue first, sets a follow-up on a send with a 
   expect(calls.find((c) => c.method === "triage.followUpSet")?.params).toEqual({
     accountId: "m365:me@contoso.com", threadId: "ts3", id: "s3", kind: "waiting", due: "2026-12-08T17:00:00Z",
   });
-  expect(app.shows("text:Sent without a follow-up (1)")).toBe(false);
+  expect(app.shows("text:Sent without a follow-up (1)")).toBe(true);
 
   await app.press("id:triage-followup-done-s1");
   await app.waitUntil(() => calls.filter((c) => c.method === "triage.followUpSet").length === 2);
@@ -729,4 +773,53 @@ test("Follow-ups lists what is overdue first, sets a follow-up on a send with a 
   await app.waitFor("text:Follow-up done");
   await app.press("id:toast-followup-s1-action");
   await app.waitUntil(() => calls.some((c) => c.method === "triage.undo" && c.params.decisionIds?.[0] === 77));
+});
+
+test("Follow-ups offers the ledger's follow-up for a send in one press", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-followups");
+  await app.waitFor("text:sent Sun 6 · You wrote: Book the table");
+  expect(app.shows("id:triage-sent-suggested-s3")).toBe(false);
+  expect(app.accessibility("id:triage-sent-suggested-s5")?.name).toBe("You owe them · Wed 9");
+  await app.press("id:triage-sent-suggested-s5");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.followUpSet"));
+  expect(calls.find((c) => c.method === "triage.followUpSet")?.params).toEqual({
+    accountId: "m365:me@contoso.com", threadId: "ts5", id: "s5", kind: "owe", due: "2026-12-09T17:00:00Z",
+  });
+});
+
+test("Commitments lists what you owe by due date, then what you wait on, and closes one with Undo", async () => {
+  const { app, calls } = await start();
+  await app.press("id:triage-view-commitments");
+  await app.waitFor("text:Send the revised quote");
+  expect(app.shows("text:Reading 3+ more messages for promises. Refresh in a minute.")).toBe(true);
+  // What you owe comes first: overdue, then undated; then what you wait on.
+  expect(app.shows("id:triage-commitments-owe")).toBe(true);
+  expect(app.shows("text:Overdue (1)")).toBe(true);
+  expect(app.shows("text:No date (1)")).toBe(true);
+  expect(app.shows("text:They owe you · Bob")).toBe(true);
+  expect(app.shows("id:triage-commitment-answered-2")).toBe(true);
+  expect(app.shows("id:triage-commitment-answered-1")).toBe(false);
+  expect(app.shows("text:Done this week (1)")).toBe(true);
+  expect(app.accessibility("id:triage-commitment-reply-1")?.name).toBe("Reply...");
+  expect(app.accessibility("id:triage-commitment-reply-2")?.name).toBe("Nudge...");
+
+  await app.press("id:triage-commitment-done-1");
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.commitmentSet"));
+  expect(calls.find((c) => c.method === "triage.commitmentSet")!.params).toEqual({ accountId: "m365:me@contoso.com", id: 1, status: "done" });
+  await app.waitFor("text:Marked done");
+  await app.press("id:toast-commitment-1-action");
+  await app.waitUntil(() => calls.filter((c) => c.method === "triage.commitmentSet").length === 2);
+  expect(calls.filter((c) => c.method === "triage.commitmentSet")[1].params).toEqual({
+    accountId: "m365:me@contoso.com", id: 1, status: "open", due: "2026-01-02T17:00:00Z",
+  });
+
+  await app.press("id:triage-commitment-drop-3");
+  await app.waitUntil(() => calls.filter((c) => c.method === "triage.commitmentSet").length === 3);
+  expect(calls.filter((c) => c.method === "triage.commitmentSet")[2].params.status).toBe("dropped");
+
+  await app.press("id:triage-commitment-extend-2");
+  await app.press("id:triage-followup-due-c2-tomorrow");
+  await app.waitUntil(() => calls.filter((c) => c.method === "triage.commitmentSet").length === 4);
+  expect(calls.filter((c) => c.method === "triage.commitmentSet")[3].params).toEqual({ accountId: "m365:me@contoso.com", id: 2, due: "2026-12-08T17:00:00Z" });
 });

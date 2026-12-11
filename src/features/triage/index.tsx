@@ -18,7 +18,7 @@ import {
 } from "./store";
 
 import { pretriage, type TriageView } from "./pretriage";
-import { AutoTriaged, Automation, Classifier, Digest, FollowUpsView, Orders, Piles } from "./views";
+import { AutoTriaged, Automation, Classifier, CommitmentsView, Digest, FollowUpsView, Orders, Piles } from "./views";
 
 export { triage } from "./store";
 export { startRunner } from "./pretriage";
@@ -26,6 +26,7 @@ export { startRunner } from "./pretriage";
 const VIEWS: { value: TriageView; label: string }[] = [
   { value: "triage", label: "Triage" },
   { value: "followups", label: "Follow-ups" },
+  { value: "commitments", label: "Commitments" },
   { value: "digest", label: "Digest" },
   { value: "orders", label: "Orders" },
   { value: "auto", label: "Auto-triaged" },
@@ -222,11 +223,49 @@ function Tldr(props: { conversation: Conversation }) {
   );
 }
 
+/** The addresses in a "Name <a@b>, c@d" line. */
+export function addressList(line: string): string[] {
+  return line.split(",").map((part) => (part.match(/<([^>]+)>/)?.[1] ?? part).trim()).filter((a) => a.includes("@"));
+}
+
+/** How long typing pauses before the ledger reads the reply for a promise. */
+const DRAFT_READ_MS = 1500;
+
 function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; onClose: () => void }) {
   const mode = signal<InlineReplyMode>("reply");
   const picking = signal(false);
   const sending = signal(false);
   const chosen = signal<FollowUp | null>(defaultFollowUp(props.deadlines));
+  // Once you choose a follow-up yourself, what the ledger reads in the reply no longer changes it.
+  const picked = signal(false);
+  const fromDraft = signal<string | null>(null);
+  let reading = 0;
+  effect(() => {
+    const text = triage.draft(props.conversation);
+    untracked(() => {
+      const mine = ++reading;
+      if (picked() || text.trim().length < 20) return;
+      setTimeout(() => {
+        if (mine !== reading || untracked(() => picked())) return;
+        const to = addressList(untracked(() => addresses()?.to ?? ""));
+        void triage.draftCommitment(text, to, props.conversation.subject).then((found) => {
+          if (mine !== reading || untracked(() => picked())) return;
+          if (found) {
+            chosen.set({ kind: found.kind, due: found.due ?? defaultFollowUp(props.deadlines)?.due ?? "" });
+            fromDraft.set(found.what);
+          } else if (untracked(() => fromDraft()) !== null) {
+            chosen.set(defaultFollowUp(props.deadlines));
+            fromDraft.set(null);
+          }
+        });
+      }, DRAFT_READ_MS);
+    });
+  });
+  const choose = (followUp: FollowUp) => {
+    picked.set(true);
+    fromDraft.set(null);
+    chosen.set(followUp);
+  };
   const addresses = () => {
     const summary = reader.summary();
     return triage.canReply(props.conversation) && summary
@@ -294,13 +333,16 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
         <Button testID="triage-follow-up" variant="ghost" label="Follow-up..." onPress={() => picking.set(!picking())} />
         <Button testID="triage-reply-cancel" variant="ghost" label="Cancel" onPress={() => props.onClose()} />
       </View>
+      <If when={fromDraft() !== null}>
+        <Text testID="triage-follow-from-draft" class={TEXT.caption}>{`Follow-up read from your reply: ${fromDraft()}`}</Text>
+      </If>
       <If when={picking()}>
         <View testID="triage-follow-ups" class="flex-row flex-wrap items-center gap-2">
           <SegmentedControl
             label="Follow-up"
             options={FOLLOW_KINDS}
             value={chosen()?.kind ?? "waiting"}
-            onChange={(kind: FollowUp["kind"]) => chosen.set({ kind, due: chosen()?.due ?? defaultFollowUp(props.deadlines)?.due ?? "" })}
+            onChange={(kind: FollowUp["kind"]) => choose({ kind, due: chosen()?.due ?? defaultFollowUp(props.deadlines)?.due ?? "" })}
           />
           <Each of={props.deadlines} key={(d: Deadline) => d.id}>
             {(d: () => Deadline) => (
@@ -308,7 +350,7 @@ function ReplyRow(props: { conversation: Conversation; deadlines: Deadline[]; on
                 testID={`triage-follow-${d().id}`}
                 label={`${d().label} · ${deadlineDay(d())}`}
                 onPress={() => {
-                  chosen.set({ kind: chosen()?.kind ?? "waiting", due: d().due });
+                  choose({ kind: chosen()?.kind ?? "waiting", due: d().due });
                   picking.set(false);
                 }}
               />
@@ -820,7 +862,7 @@ export function TriagePage() {
           />
         }
       >
-        <If when={pretriage.view() === "triage" || pretriage.view() === "followups"}>
+        <If when={pretriage.view() === "triage" || pretriage.view() === "followups" || pretriage.view() === "commitments"}>
         <View class={cx("flex-row px-6 py-2 border-b", LINE.divider)}>
           <Tabs
             value={triage.accountId()}
@@ -855,6 +897,9 @@ export function TriagePage() {
         </If>
         <If when={pretriage.view() === "followups"}>
           <FollowUpsView />
+        </If>
+        <If when={pretriage.view() === "commitments"}>
+          <CommitmentsView />
         </If>
         <If when={pretriage.view() === "auto"}>
           <AutoTriaged />

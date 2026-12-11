@@ -242,6 +242,9 @@ pub const ALL: &[&str] = &[
     "triage.classifierReread",
     "triage.followUps",
     "triage.followUpSet",
+    "triage.commitments",
+    "triage.commitmentSet",
+    "triage.draftCommitment",
 ];
 
 pub fn available() -> Vec<&'static str> {

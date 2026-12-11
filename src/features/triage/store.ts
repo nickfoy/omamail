@@ -956,6 +956,19 @@ export const triage = {
 
   /** Sends the reply to the conversation in front: the user's press. The
    * conversation leaves the queue now and is archived when the reply has gone. */
+  /** The follow-up a reply being written implies, read by the commitment ledger; null when it
+   * promises or asks nothing, or cannot be read. */
+  async draftCommitment(text: string, to: string[], subject: string): Promise<{ kind: FollowUp["kind"]; due: string | null; what: string } | null> {
+    try {
+      const answer = await call<{ kind: FollowUp["kind"] | null; due: string | null; what: string | null }>("triage.draftCommitment", {
+        accountId: untracked(() => accountIdSignal()), text, subject, to: to.map((email) => ({ email })),
+      });
+      return answer?.kind ? { kind: answer.kind, due: answer.due ?? null, what: answer.what ?? "" } : null;
+    } catch {
+      return null;
+    }
+  },
+
   async reply(mode: InlineReplyMode, followUp: FollowUp | null): Promise<boolean> {
     const accountId = untracked(() => accountIdSignal());
     const q = untracked(() => queueOf(accountId));

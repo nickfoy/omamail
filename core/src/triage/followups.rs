@@ -8,7 +8,8 @@
 //!   the newer send takes over), an `Owe` when you write on it again. A cleared follow-up is
 //!   recorded as `followup-cleared` (`source: auto`), so it shows in Auto-triaged with Undo.
 //!   Answers `{open: [Item], unset: [Item], cleared: [Item], deadlines}`, `Item` being
-//!   `{id, threadId, subject, to, kind, due, sentAt, reason?}`.
+//!   `{id, threadId, subject, to, kind, due, sentAt, reason?}`; an unset one also carries the
+//!   ledger's `suggestion` (`{kind, due, what}` or null).
 //! - `followUpSet {accountId, threadId, id, kind, due?}` sets one: `waiting` or `owe` with `due`
 //!   (also how one is extended), `done` (cleared), or `none` (this send needs none). Answers
 //!   `{succeededIds, failedIds, decisionIds, error}`; `triage.undo` takes it back.
@@ -21,7 +22,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 
 use super::queue::{account, follow_up, modify, only};
-use super::store::{Message, Store};
+use super::store::{Commitment, Message, Store};
 
 const INVALID: &str = "invalid_params";
 const PAGE: u64 = 100;
@@ -116,6 +117,21 @@ fn item(m: &Message, kind: Option<&str>, reason: Option<&str>) -> Value {
     })
 }
 
+/// The follow-up the ledger read in a send: what you promised in it, else what you asked.
+fn suggestion(promises: &[Commitment], message: &str) -> Value {
+    let on: Vec<&Commitment> = promises
+        .iter()
+        .filter(|c| c.message_id == message)
+        .collect();
+    on.iter()
+        .find(|c| c.direction == "owe")
+        .or_else(|| on.iter().find(|c| c.direction == "waiting"))
+        .map_or(
+            Value::Null,
+            |c| json!({"kind": c.direction, "due": c.due_at, "what": c.what}),
+        )
+}
+
 fn prior(m: &Message) -> Value {
     json!({
         "unread": m.unread, "categories": m.categories,
@@ -196,6 +212,7 @@ pub(super) async fn sweep(account: &str, list_inbox: bool) -> Result<Value, &'st
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let replies = store.triage_replies(account)?;
     let decided = store.follow_ups_decided(account)?;
+    let promises = store.commitments(account, "9999")?;
     let mut threads: HashSet<String> = HashSet::new();
     let mut unset = Vec::new();
     for m in &recent {
@@ -216,7 +233,9 @@ pub(super) async fn sweep(account: &str, list_inbox: bool) -> Result<Value, &'st
         {
             continue;
         }
-        unset.push(item(m, None, None));
+        let mut send = item(m, None, None);
+        send["suggestion"] = suggestion(&promises, &m.id);
+        unset.push(send);
     }
     Ok(json!({
         "open": open, "unset": unset, "cleared": cleared,

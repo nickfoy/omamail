@@ -431,7 +431,7 @@ async function digestRound() {
 }
 
 const viewSignal = signal<TriageView>("triage");
-export type TriageView = "triage" | "followups" | "digest" | "orders" | "auto" | "settings";
+export type TriageView = "triage" | "followups" | "commitments" | "digest" | "orders" | "auto" | "settings";
 
 function openFromNotice(id: string) {
   if (!id.startsWith(NOTICE_PREFIX)) return;
