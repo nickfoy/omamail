@@ -456,17 +456,25 @@ pub(super) fn change(
             "removeLabelIds": ["INBOX", "UNREAD"],
             "categories": [kind(decision)],
         }),
+        // Mail that stays in the Inbox is read too: you have triaged it, and its flag or category
+        // is what keeps it in view.
         "act" => json!({
+            "removeLabelIds": ["UNREAD"],
             "categories": with(&prior.categories, "Act"),
             "followUp": {"status": "flagged", "due": due.ok_or(INVALID)?},
         }),
         // A bill to pay: chased as Act until it is paid, and filed as Finance already.
         "bill" => json!({
+            "removeLabelIds": ["UNREAD"],
             "categories": with(&with(&prior.categories, "Act"), "Finance"),
             "followUp": {"status": "flagged", "due": due.ok_or(INVALID)?},
         }),
-        "watch" => json!({"categories": with(&prior.categories, "Watch")}),
-        "travel" => json!({"categories": with(&prior.categories, "Travel")}),
+        "watch" => {
+            json!({"removeLabelIds": ["UNREAD"], "categories": with(&prior.categories, "Watch")})
+        }
+        "travel" => {
+            json!({"removeLabelIds": ["UNREAD"], "categories": with(&prior.categories, "Travel")})
+        }
         _ => return Err(INVALID),
     })
 }
@@ -489,6 +497,11 @@ pub(super) fn archives(decision: &str) -> bool {
     )
 }
 
+/// The decisions that mark mail read: every one you make in Triage.
+pub(super) fn marks_read(decision: &str) -> bool {
+    archives(decision) || matches!(decision, "act" | "bill" | "watch" | "travel")
+}
+
 /// The `m365.modify` change that puts a message back as `detail` recorded it.
 pub(super) fn restore(decision: &str, detail: &Value) -> Value {
     let prior = &detail["prior"];
@@ -499,11 +512,14 @@ pub(super) fn restore(decision: &str, detail: &Value) -> Value {
             prior["flagDue"].as_str(),
         ),
     });
+    let mut add = Vec::new();
     if archives(decision) {
-        let mut add = vec!["INBOX"];
-        if prior["unread"] == true {
-            add.push("UNREAD");
-        }
+        add.push("INBOX");
+    }
+    if marks_read(decision) && prior["unread"] == true {
+        add.push("UNREAD");
+    }
+    if !add.is_empty() {
         change["addLabelIds"] = json!(add);
     }
     change
@@ -615,6 +631,12 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
     for (change, list) in &batches {
         let reply = modify(&account, list, change).await;
         succeeded.extend(strings(&reply["succeededIds"]));
+        if gone_with_answer(decision, &reply) {
+            // Outlook moves a meeting request out of the Inbox itself once it is answered (to
+            // Deleted Items, by default): it has left the Inbox, which is all filing it does.
+            succeeded.extend(strings(&reply["failedIds"]));
+            continue;
+        }
         failed.extend(strings(&reply["failedIds"]));
         if error.is_null() && !reply["error"].is_null() {
             error = reply["error"].clone();
@@ -642,6 +664,11 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         "failedIds": failed,
         "error": error,
     }))
+}
+
+/// An answered invitation whose request Outlook has already taken out of the Inbox.
+fn gone_with_answer(decision: &str, reply: &Value) -> bool {
+    decision == "invite" && reply["error"] == "m365_message_not_found"
 }
 
 pub(super) async fn undo(params: &Value) -> Result<Value, &'static str> {
@@ -1218,6 +1245,16 @@ mod tests {
     }
 
     #[test]
+    fn an_answered_invitation_outlook_already_moved_counts_as_filed() {
+        let gone =
+            json!({"succeededIds": [], "failedIds": ["m1"], "error": "m365_message_not_found"});
+        assert!(gone_with_answer("invite", &gone));
+        assert!(!gone_with_answer("done", &gone));
+        let refused = json!({"succeededIds": [], "failedIds": ["m1"], "error": "m365_timeout"});
+        assert!(!gone_with_answer("invite", &refused));
+    }
+
+    #[test]
     fn done_archives_and_marks_read_like_noise_and_undo_brings_it_back() {
         let prior = crate::triage::store::Message {
             unread: true,
@@ -1242,8 +1279,24 @@ mod tests {
         };
         assert_eq!(
             change("act", &prior, Some("2026-12-08T17:00:00Z")).unwrap(),
-            json!({"categories": ["Blue category", "Act"], "followUp": {"status": "flagged", "due": "2026-12-08T17:00:00Z"}})
+            json!({"removeLabelIds": ["UNREAD"], "categories": ["Blue category", "Act"], "followUp": {"status": "flagged", "due": "2026-12-08T17:00:00Z"}})
         );
+        // Mail that stays in the Inbox is marked read, and Undo makes it unread again.
+        for kept in ["watch", "travel"] {
+            assert_eq!(
+                change(kept, &prior, None).unwrap()["removeLabelIds"],
+                json!(["UNREAD"])
+            );
+        }
+        let detail_kept =
+            json!({"prior": {"unread": true, "categories": [], "flagStatus": "notFlagged"}});
+        assert_eq!(
+            restore("act", &detail_kept)["addLabelIds"],
+            json!(["UNREAD"])
+        );
+        let was_read =
+            json!({"prior": {"unread": false, "categories": [], "flagStatus": "notFlagged"}});
+        assert!(restore("watch", &was_read).get("addLabelIds").is_none());
         assert_eq!(change("act", &prior, None), Err(INVALID));
         assert_eq!(
             change("noise", &prior, None).unwrap(),
@@ -1298,7 +1351,7 @@ mod tests {
         // A bill is chased and filed at once.
         assert_eq!(
             change("bill", &prior, Some("2026-12-11T17:00:00Z")).unwrap(),
-            json!({"categories": ["Blue category", "Act", "Finance"], "followUp": {"status": "flagged", "due": "2026-12-11T17:00:00Z"}})
+            json!({"removeLabelIds": ["UNREAD"], "categories": ["Blue category", "Act", "Finance"], "followUp": {"status": "flagged", "due": "2026-12-11T17:00:00Z"}})
         );
         assert_eq!(change("bill", &prior, None), Err(INVALID));
         let plain = json!({"prior": {"unread": false, "categories": [], "flagStatus": "notFlagged", "flagDue": null}});
