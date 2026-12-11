@@ -17,7 +17,7 @@ Read the relevant document before changing its area; these contain constraints t
 | Backend APIs, binary pins and releases | [docs/BACKEND-RUNTIME.md](docs/BACKEND-RUNTIME.md) |
 | Adding, changing or reviewing tests | [docs/TESTING.md](docs/TESTING.md) |
 | Writing issue reports, PR descriptions, reviews or discussion comments | [CONTRIBUTING.md — Write for people](CONTRIBUTING.md#write-for-people) |
-| Before making a commit or creating, updating, reviewing or requesting review of a pull request, including review follow-ups | [CONTRIBUTING.md](CONTRIBUTING.md) — mandatory; the single source of truth for commit/PR guidelines and evidence requirements |
+| Before making a commit or creating, updating, reviewing or requesting review of a pull request, including review follow-ups | [CONTRIBUTING.md](CONTRIBUTING.md) — mandatory; the single source of truth for commit/PR guidelines and evidence requirements, except merging: see [Merging pull requests](#merging-pull-requests) |
 
 ## Structure and boundaries
 
@@ -50,6 +50,15 @@ Read the relevant document before changing its area; these contain constraints t
 ## Review priorities
 
 Start with [CONTRIBUTING.md — Review](CONTRIBUTING.md#review) for scope decisions, review priorities and comment style. Use this file's task index to read only the domain guidance relevant to the change. Product, design and verification requirements belong in their source documents rather than being repeated in reviewer prompts.
+
+## Merging pull requests
+
+This fork merges with merge commits ("Merge pull request #N from …"), and every pull request merges automatically once CI passes. This overrides CONTRIBUTING.md's notes that merges are squashes and that maintainers merge by hand.
+
+- Right after `gh pr create`, arm auto-merge: `gh pr merge <number> --auto --merge`.
+- Open a pull request as a draft only when the work is unfinished. When it is ready, run `gh pr ready <number>`, then the `gh pr merge <number> --auto --merge` command above.
+- Never use `--admin`, and never merge by hand to get past CI. When CI fails, push a fix to the same branch: auto-merge stays armed and merges once the checks are green. The `main` ruleset requires all six CI checks and refuses direct pushes.
+- `.github/workflows/auto-merge.yml` turns auto-merge on for every pull request from this repository when it opens or leaves draft, including ones opened by hand and release PRs. It uses the owner's `AUTO_MERGE_TOKEN` secret, never `GITHUB_TOKEN`: a merge armed by the Actions bot starts no workflows on `main`, such as Pages. Agents still run the command above; arming twice is harmless, and it covers a missing token.
 
 ## Releasing and verification
 
