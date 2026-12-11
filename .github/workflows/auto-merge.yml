@@ -1,0 +1,34 @@
+name: Auto-merge
+
+# Every pull request merges by itself once the checks main's ruleset requires
+# pass: this turns auto-merge on (a merge commit) when one opens or leaves
+# draft. It uses the owner's token (AUTO_MERGE_TOKEN), not GITHUB_TOKEN: a
+# merge armed by the Actions bot would start no workflows on main (Pages,
+# CI). It never merges itself and never bypasses a check. Pull requests from
+# forks get no secrets and are left to a person.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  arm:
+    name: Turn on auto-merge
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Arm auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::AUTO_MERGE_TOKEN is not set: auto-merge was not turned on for #$PR."
+            exit 0
+          fi
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto --merge

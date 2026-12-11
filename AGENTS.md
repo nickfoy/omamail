@@ -58,7 +58,7 @@ This fork merges with merge commits ("Merge pull request #N from …"), and ever
 - Right after `gh pr create`, arm auto-merge: `gh pr merge <number> --auto --merge`.
 - Open a pull request as a draft only when the work is unfinished. When it is ready, run `gh pr ready <number>`, then the `gh pr merge <number> --auto --merge` command above.
 - Never use `--admin`, and never merge by hand to get past CI. When CI fails, push a fix to the same branch: auto-merge stays armed and merges once the checks are green. The `main` ruleset requires all six CI checks and refuses direct pushes.
-- Do not add a GitHub Actions workflow to turn on auto-merge: a merge made by the Actions bot does not start other workflows, such as Pages on a push to `main`.
+- `.github/workflows/auto-merge.yml` turns auto-merge on for every pull request from this repository when it opens or leaves draft, including ones opened by hand and release PRs. It uses the owner's `AUTO_MERGE_TOKEN` secret, never `GITHUB_TOKEN`: a merge armed by the Actions bot starts no workflows on `main`, such as Pages. Agents still run the command above; arming twice is harmless, and it covers a missing token.
 
 ## Releasing and verification
 
