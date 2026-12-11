@@ -2,6 +2,7 @@
 //! Kept in its own directory so the fork stays easy to rebase on upstream.
 
 mod auto;
+mod brief;
 mod classify;
 mod digest;
 mod followups;
@@ -52,6 +53,8 @@ pub async fn call(method: &str, params: &Value) -> Result<Value, &'static str> {
         "triage.commitments" => Box::pin(ledger::commitments(params)).await,
         "triage.commitmentSet" => Box::pin(ledger::set(params)).await,
         "triage.draftCommitment" => Box::pin(ledger::draft(params)).await,
+        "triage.brief" => Box::pin(brief::brief(params)).await,
+        "triage.briefsAhead" => Box::pin(brief::ahead(params)).await,
         _ => Err("method_not_found"),
     }
 }

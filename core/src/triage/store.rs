@@ -217,7 +217,32 @@ CREATE TABLE commitment_reads (
     PRIMARY KEY (account, message_id)
 );
 "#,
+    r#"
+-- Version 6: each conversation's TLDR, read by OpenAI ahead of you, kept by its newest message.
+CREATE TABLE briefs (
+    account     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    ask         TEXT NOT NULL,
+    changed     TEXT NOT NULL DEFAULT '',
+    replies     TEXT NOT NULL DEFAULT '[]',
+    decision    TEXT NOT NULL DEFAULT '',
+    why         TEXT NOT NULL DEFAULT '',
+    read_at     TEXT NOT NULL,
+    PRIMARY KEY (account, message_id)
+);
+"#,
 ];
+
+/// A conversation's TLDR: what the sender wants, what changed, replies to start from, and the
+/// decision OpenAI would make.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Brief {
+    pub ask: String,
+    pub changed: String,
+    pub replies: Vec<String>,
+    pub decision: String,
+    pub why: String,
+}
 
 /// One message's header copy, as the history import writes it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1104,6 +1129,59 @@ impl Store {
 
     /// Puts the promises found in one message in the ledger and marks it read, once: a message
     /// read before adds nothing. Answers whether it was new.
+    /// The TLDR kept for a message, if it has been read.
+    pub(crate) fn brief(
+        &self,
+        account: &str,
+        message_id: &str,
+    ) -> Result<Option<Brief>, &'static str> {
+        self.conn
+            .query_row(
+                "SELECT ask, changed, replies, decision, why FROM briefs
+                 WHERE account = ?1 AND message_id = ?2",
+                params![account, message_id],
+                |row| {
+                    let replies: String = row.get(2)?;
+                    Ok(Brief {
+                        ask: row.get(0)?,
+                        changed: row.get(1)?,
+                        replies: serde_json::from_str(&replies).unwrap_or_default(),
+                        decision: row.get(3)?,
+                        why: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+
+    /// Keeps a message's TLDR; a later read replaces it.
+    pub(crate) fn save_brief(
+        &self,
+        account: &str,
+        message_id: &str,
+        brief: &Brief,
+    ) -> Result<(), &'static str> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO briefs (account, message_id, ask, changed, replies, decision,
+                                                why, read_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    account,
+                    message_id,
+                    brief.ask,
+                    brief.changed,
+                    serde_json::to_string(&brief.replies).map_err(failed)?,
+                    brief.decision,
+                    brief.why,
+                    now()
+                ],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
     pub(crate) fn save_commitments(
         &mut self,
         account: &str,

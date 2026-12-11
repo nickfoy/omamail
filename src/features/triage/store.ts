@@ -18,7 +18,7 @@ import { deliveryStateOf, sendInlineReply, undoInlineReply, type InlineReplyMode
 import { reader } from "../reader";
 import * as Unsub from "../../mail/message/unsubscribe";
 import { Backend } from "omamail-native";
-import { briefOf, requestBrief, type BriefState } from "./brief";
+import { briefOf, readAhead, requestBrief, type BriefState } from "./brief";
 
 export type Decision = "done" | "noise" | "digest" | "know" | "order" | "finance" | "act" | "bill" | "watch" | "travel" | "invite";
 export type Response = "accept" | "tentative" | "decline";
@@ -111,8 +111,8 @@ export interface Suggestion {
   score: number;
   /** The evidence, in a phrase: "you replied to 6 of 8 from this sender". */
   reason: string;
-  /** Where it came from: OpenAI reading the text, learning, or Claude when learning was unsure. */
-  by?: "openai" | "model" | "claude";
+  /** Where it came from: OpenAI reading the text, learning, or the TLDR when learning was unsure. */
+  by?: "openai" | "model" | "tldr";
 }
 
 /** A domain history says may be a client. */
@@ -324,6 +324,7 @@ async function load(accountId: string) {
       classifierError: answer.classifierError ?? null,
     });
     if ((answer.reading ?? 0) > 0) watchReading(accountId);
+    readAhead(accountId, untracked(() => queueOf(accountId)).conversations.map((c) => c.latestId));
   } catch (error) {
     patch(accountId, { state: "error", error: message(error) });
   }
@@ -893,8 +894,8 @@ export const triage = {
   },
 
   /**
-   * The suggestion to show: learning's when it is sure, else Claude's from the
-   * TLDR call; null when there is neither.
+   * The suggestion to show: OpenAI's reading, else learning's when it is sure,
+   * else the TLDR's; null when there is none.
    */
   suggested(conversation: Conversation): Suggestion | null {
     const own = conversation.suggestion ?? null;
@@ -902,7 +903,7 @@ export const triage = {
     if (own && (own.confidence ?? 0) >= SURE) return { ...own, by: "model" };
     const brief = briefOf(accountIdSignal(), conversation.threadId)?.brief;
     if (brief && brief.decision) {
-      return { decision: brief.decision, confidence: null, score: 0, reason: brief.why, by: "claude" };
+      return { decision: brief.decision, confidence: null, score: 0, reason: brief.why, by: "tldr" };
     }
     return null;
   },
@@ -911,22 +912,9 @@ export const triage = {
   brief(conversation: Conversation): BriefState | null {
     return briefOf(accountIdSignal(), conversation.threadId);
   },
-  /** Asks Claude for the TLDR and suggestions, from the newest message's text and the earlier ones. */
-  requestBrief(conversation: Conversation, body: string, earlier: ThreadMessage[]) {
-    const from = conversation.from?.name?.trim() || conversation.from?.email?.trim() || "";
-    requestBrief({
-      accountId: untracked(() => accountIdSignal()),
-      threadId: conversation.threadId,
-      messageId: conversation.latestId,
-      subject: conversation.subject,
-      from,
-      body,
-      history: (conversation.learned ?? conversation.suggestion)?.reason ?? "",
-      earlier: earlier.map((m) => {
-        const who = m.folder === "sent" ? "Owner" : m.from?.name || m.from?.email || "Someone";
-        return `${who}, ${m.date ?? ""}: ${m.snippet}`;
-      }),
-    });
+  /** Asks for the conversation's TLDR and suggestions: ready already when it was read ahead. */
+  requestBrief(conversation: Conversation) {
+    requestBrief(untracked(() => accountIdSignal()), conversation.threadId, conversation.latestId);
   },
 
   /** The earlier messages of a conversation, read from the store the first time they are asked for. */
