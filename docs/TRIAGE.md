@@ -268,7 +268,18 @@ TLDR  Jane asks: revised quote by Friday?        Changed: she accepted the 3-yea
 
 TLDRs are prepared in advance with the suggestions, so they are there when the
 conversation opens. Most decisions can be made from the TLDR; the full message
-is below it.
+is below it, and the ask is set at title size, second only to the subject.
+
+**Built (2026-12-11).** OpenAI writes the TLDR (`triage/brief.rs`, Responses API,
+the classifier's model), with up to three replies and its own decision and
+reason, in one strict-JSON answer. When a mailbox's queue loads, Triage names
+its conversations' newest messages in the order it will show them
+(`triage.briefsAhead`), and the backend reads them four at a time and keeps each
+TLDR in the store (`briefs`, schema v6) by message id: read once, kept across
+restarts, read again only when a newer message arrives. The conversation in
+front goes first (`triage.brief`). Without an OpenAI key there is no TLDR. It
+was Claude through agent jobs until then: one CLI job per conversation, started
+only when it opened, which took seconds and kept nothing.
 
 ## Grounded replies
 
@@ -539,8 +550,8 @@ that). Skip is never training data; Undo removes the undone decision.
 - Each queued conversation carries `suggestion {decision, confidence, score,
   reason}`. The screen stars the button and shows "Suggested: Noise · 94% ·
   14 of 15 from this sender went unread or to Noise" from 60%. Below that, or
-  with nothing learned, Claude's decision and reason from the TLDR call show
-  instead ("Claude suggests: …"); Claude is given the same evidence line as
+  with nothing learned, OpenAI's decision and reason from the TLDR show
+  instead ("OpenAI suggests: …"); the TLDR is given the same evidence line as
   history. What was suggested (and its confidence) is kept with each decision
   in `decisions.suggested` / `confidence`, so live accuracy can replace the
   cross-validated one when the thresholds of phase 4 need it.
@@ -1015,7 +1026,10 @@ sender, subject and decision of a few of your past decisions as examples. The
 commitment ledger sends the people, subject, date and first 4,000 characters
 of your sends and of people's Inbox mail from the last 14 days to OpenAI's
 Responses API, once per message; a reply you are writing in Triage is sent
-too, after a pause in typing. A setting can restrict AI work per mailbox.
+too, after a pause in typing. The TLDR sends each queued conversation's newest
+message (people, date, subject and first 12,000 characters), the earlier
+messages' previews and the history line to the Responses API, once per message.
+A setting can restrict AI work per mailbox.
 
 ## Phases
 

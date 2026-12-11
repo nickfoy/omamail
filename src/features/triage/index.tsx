@@ -189,33 +189,31 @@ export function suggestionLabel(text: string): string {
   return line.length > 48 ? line.slice(0, 47).trimEnd() + "…" : line;
 }
 
-/** The TLDR: what the sender wants, and what changed, written by Claude. */
+/**
+ * The TLDR: what the sender wants, and what changed, read by OpenAI ahead of
+ * you. It is often read instead of the message, so it is set at title size,
+ * second only to the subject.
+ */
 function Tldr(props: { conversation: Conversation }) {
-  // The brief is asked for once the reader holds the newest message's text and
-  // the earlier messages are known.
   effect(() => {
     const c = props.conversation;
-    const thread = triage.earlier(c);
-    if (reader.id() !== c.latestId || thread.state === "loading") return;
-    const body = reader.bodyText();
-    if (!body.trim()) return;
-    untracked(() => triage.requestBrief(c, body, thread.earlier));
+    untracked(() => triage.requestBrief(c));
   });
   const state = () => triage.brief(props.conversation);
   return (
     <If when={state() !== null && state()!.state !== "off"}>
       <View testID="triage-tldr" class="flex-row flex-wrap items-baseline gap-x-3 gap-y-1">
-        <Text class={cx(TYPE.sm, TEXT.accent, "font-semibold")}>TLDR</Text>
+        <Text class={cx(TYPE.md, TEXT.accent, "font-semibold")}>TLDR</Text>
         <If when={state()!.state === "loading"}>
-          <Text class={TEXT.caption}>Claude is reading the conversation...</Text>
+          <Text class={TEXT.caption}>OpenAI is reading the conversation...</Text>
         </If>
         <If when={state()!.state === "error"}>
           <Text class={TEXT.caption}>No summary this time</Text>
         </If>
         <If when={state()!.state === "ready"}>
-          <Text testID="triage-tldr-ask" class={TEXT.body}>{state()!.brief!.ask}</Text>
+          <Text testID="triage-tldr-ask" class={TEXT.title}>{state()!.brief!.ask}</Text>
           <If when={state()!.brief!.changed !== ""}>
-            <Text class={TEXT.caption}>{`Changed: ${state()!.brief!.changed}`}</Text>
+            <Text class={cx(TYPE.body, TEXT.secondary)}>{`Changed: ${state()!.brief!.changed}`}</Text>
           </If>
         </If>
       </View>
@@ -544,7 +542,7 @@ export function suggestionLine(s: Suggestion, learned?: Suggestion | null): stri
     const sure = s.confidence === null ? "" : `${Math.round(s.confidence * 100)}%`;
     return ["OpenAI suggests: " + name, sure, history].filter((p) => p !== "").join(" · ");
   }
-  if (s.by === "claude") return ["Claude suggests: " + name, s.reason].filter((p) => p !== "").join(" · ");
+  if (s.by === "tldr") return ["OpenAI suggests: " + name, s.reason].filter((p) => p !== "").join(" · ");
   const sure = s.confidence === null ? "" : `${Math.round(s.confidence * 100)}%`;
   return ["Suggested: " + name, sure, s.reason].filter((p) => p !== "").join(" · ");
 }

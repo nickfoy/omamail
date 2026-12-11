@@ -247,7 +247,9 @@
     "triage.followUpSet",
     "triage.commitments",
     "triage.commitmentSet",
-    "triage.draftCommitment"
+    "triage.draftCommitment",
+    "triage.brief",
+    "triage.briefsAhead"
   ],
   "contractCases": [
     {

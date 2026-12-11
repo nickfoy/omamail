@@ -121,17 +121,19 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
             } : null } };
           case "m365.respond":
             return { result: { response: params.response } };
-          case "agent.providerStatus":
-            return { result: { available: options.ai === true, provider: options.ai ? "claude" : "" } };
-          case "agent.jobStart":
-            return { result: { id: "job1" } };
-          case "agent.jobShow":
-            return { result: { job: { id: "job1", state: "done" }, output:
-              'Here it is: {"ask": "Wants the revised quote by Friday", "changed": "She accepted the 3-year term", "replies": ["Yes, Friday works.", "Not this week, sorry."], "decision": "finance", "why": "A statement with nothing to do"}' } };
+          case "triage.briefsAhead":
+            return { result: { configured: options.ai === true } };
+          case "triage.brief": {
+            if (!options.ai) return { result: { state: "off", brief: null } };
+            // Read on the second ask, as when OpenAI is still reading it.
+            const asked = calls.filter((c) => c.method === "triage.brief" && c.params.messageId === params.messageId).length;
+            return { result: asked < 2 ? { state: "reading", brief: null } : { state: "ready", brief: {
+              ask: "Wants the revised quote by Friday", changed: "She accepted the 3-year term",
+              replies: ["Yes, Friday works.", "Not this week, sorry."], decision: "finance", why: "A statement with nothing to do",
+            } } };
+          }
           case "triage.clientSuggestions":
             return { result: { suggestions: [{ key: "globex.example", replied: 4, threads: 5 }, { key: "acme.example", replied: 9, threads: 9 }] } };
-          case "agent.jobForget":
-            return { result: {} };
           case "triage.rule":
             return { result: { pattern: params.pattern, rule: params.rule, prior: null } };
           case "triage.client":
@@ -554,16 +556,13 @@ test("triage Screener Later shows the queue with the new sender still in it", as
   expect(calls.some((c) => c.method === "triage.rule")).toBe(false);
 });
 
-test("triage shows Claude's TLDR, and a suggestion fills the reply without choosing who it goes to", async () => {
+test("triage reads TLDRs ahead in queue order, shows one, and a suggestion fills the reply without choosing who it goes to", async () => {
   const { app, calls } = await start({ ai: true, delivered: true });
   await app.waitFor("text:Wants the revised quote by Friday");
   expect(app.shows("text:Changed: She accepted the 3-year term")).toBe(true);
-  const started = calls.find((c) => c.method === "agent.jobStart")!.params;
-  expect(started.provider).toBe("claude");
-  expect(started.payload.messageId).toBe("a1");
-  expect(JSON.parse(started.payload.message).text).toBe("The whole of message a1, well past any preview.");
-  expect(started.payload.threadContext).toContain("Owner, 2026-12-02T10:00:00.000Z: My answer");
-  await app.waitUntil(() => calls.some((c) => c.method === "agent.jobForget"));
+  const ahead = calls.find((c) => c.method === "triage.briefsAhead" && c.params.accountId === "m365:me@contoso.com")!.params;
+  expect(ahead.messageIds.slice(0, 2)).toEqual(["a1", "b1"]);
+  expect(calls.find((c) => c.method === "triage.brief")!.params).toEqual({ accountId: "m365:me@contoso.com", messageId: "a1" });
   await app.press("id:triage-reply-open");
   await app.waitFor("text:To s1@example.com");
   await app.press("id:triage-suggestion-0");
@@ -574,13 +573,12 @@ test("triage shows Claude's TLDR, and a suggestion fills the reply without choos
   expect(composed.body.startsWith("Yes, Friday works.\n\n-- \nMe")).toBe(true);
 });
 
-test("triage shows no TLDR when Claude is not available", async () => {
+test("triage shows no TLDR without an OpenAI key", async () => {
   const { app, calls } = await start();
   await app.waitFor("text:The whole of message a1, well past any preview.");
-  await app.waitUntil(() => calls.some((c) => c.method === "agent.providerStatus"));
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.brief"));
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect(app.shows("id:triage-tldr")).toBe(false);
-  expect(calls.some((c) => c.method === "agent.jobStart")).toBe(false);
 });
 
 // The highlighted (primary) decision is the one whose fill differs from the plain buttons'.
@@ -606,7 +604,7 @@ test("with no suggestion, Reply is the highlighted decision", async () => {
 
 test("triage shows Claude's suggestion when learning is unsure", async () => {
   const { app } = await start({ suggest: 0.3, ai: true });
-  await app.waitFor("text:Claude suggests: Finance · A statement with nothing to do");
+  await app.waitFor("text:OpenAI suggests: Finance · A statement with nothing to do");
   expect(fill(app, "triage-finance")).not.toBe(fill(app, "triage-noise"));
   expect(fill(app, "triage-noise")).toBe(fill(app, "triage-reply-open"));
 });
