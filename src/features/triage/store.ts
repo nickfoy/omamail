@@ -84,6 +84,9 @@ export interface Conversation {
 /** The filing decisions that have piles, in the order the piles are shown. */
 export const PILES: Decision[] = ["done", "noise", "digest", "order", "finance", "know", "travel", "watch"];
 
+/** The fewest conversations that make a pile. */
+export const MIN_PILE = 2;
+
 export interface Pile {
   decision: Decision;
   conversations: Conversation[];
@@ -755,7 +758,10 @@ export const triage = {
     await loadClients();
   },
 
-  /** A mailbox's piles: confident filing suggestions waiting for Accept all, unless left for later. */
+  /**
+   * A mailbox's piles: confident filing suggestions waiting for Accept all, unless left for later.
+   * One conversation is not a pile: it waits in Needs you with its suggestion.
+   */
   piles(accountId: string): Pile[] {
     if (pilesLaterSignal()[accountId]) return [];
     const out = unpiledSignal();
@@ -765,7 +771,7 @@ export const triage = {
     return PILES.map((decision) => ({
       decision,
       conversations: waiting.filter((c) => c.suggestion?.decision === decision),
-    })).filter((p) => p.conversations.length > 0);
+    })).filter((p) => p.conversations.length >= MIN_PILE);
   },
   /** Applies a whole pile; one Undo takes it all back. */
   acceptPile(decision: Decision) {

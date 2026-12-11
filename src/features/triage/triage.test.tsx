@@ -64,7 +64,8 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
                     : { decision: "noise", confidence: options.suggest, score: 0.99, reason: "14 of 15 from this sender went unread or to Noise" } },
                 { ...conversation(2, ["b1"]), ...(options.piles ? { band: "pile", suggestion: PILED } : {}) },
                 { ...conversation(3, ["c1"]), screen: options.screen === true, ...(options.openai ? { reading: true } : {}) },
-                ...(options.piles ? [{ ...conversation(4, ["d1"]), band: "pile", suggestion: PILED }] : [])]
+                ...(options.piles ? [{ ...conversation(4, ["d1"]), band: "pile", suggestion: PILED },
+                  { ...conversation(5, ["e1"]), band: "pile", suggestion: { ...PILED, decision: "finance" } }] : [])]
               : [];
             const ruled = options.ruled && params.accountId === "m365:me@contoso.com"
               ? [{ ...conversation(8, ["r1"]), rule: "finance" }, { ...conversation(9, ["r2", "r3"]), rule: "noise" }]
@@ -583,6 +584,9 @@ test("triage proposes client domains from history, and Not a client is remembere
 test("triage shows confident piles before Needs you, Accept all files the pile and one Undo takes it back", async () => {
   const { app, calls } = await start({ piles: true }, "id:triage-piles");
   expect(app.shows("text:Noise (2)")).toBe(true);
+  // A lone Finance suggestion is not a pile: it waits in Needs you.
+  expect(app.shows("text:Confirm piles (2)")).toBe(true);
+  expect(app.shows("id:triage-pile-accept-finance")).toBe(false);
   await app.press("id:triage-pile-accept-noise");
   await app.waitFor("text:Subject 1");
   const decided = calls.filter((c) => c.method === "triage.decide").map((c) => [c.params.threadId, c.params.decision, c.params.suggested]);
@@ -595,14 +599,13 @@ test("triage shows confident piles before Needs you, Accept all files the pile a
   expect(app.shows("text:Noise (2)")).toBe(true);
 });
 
-test("triage Not this takes a conversation out of its pile to Needs you", async () => {
+test("triage Not this takes a conversation out of its pile, and the one left is no longer a pile", async () => {
   const { app, calls } = await start({ piles: true }, "id:triage-piles");
   await app.press("id:triage-pile-review-noise");
   await app.waitFor("id:triage-pile-row-t2");
   await app.press("id:triage-pile-out-t2");
-  await app.waitFor("text:Noise (1)");
-  await app.press("id:triage-piles-later");
   await app.waitFor("text:Subject 1");
+  expect(app.shows("id:triage-piles")).toBe(false);
   expect(calls.some((c) => c.method === "triage.decide")).toBe(false);
 });
 
