@@ -105,6 +105,19 @@ export function byDomain(conversations: Conversation[]): { domain: string; conve
     .sort((a, b) => b.conversations.length - a.conversations.length || a.domain.localeCompare(b.domain));
 }
 
+/**
+ * Conversations under their sender's address, each sender where its first conversation stands:
+ * the Screener answers for an address, so it shows one row for each.
+ */
+export function bySender(conversations: Conversation[]): { key: string; conversations: Conversation[] }[] {
+  const groups = new Map<string, Conversation[]>();
+  for (const c of conversations) {
+    const key = (c.from?.email ?? "").trim().toLowerCase() || c.threadId;
+    groups.set(key, [...(groups.get(key) ?? []), c]);
+  }
+  return [...groups.entries()].map(([key, list]) => ({ key, conversations: list }));
+}
+
 export interface Suggestion {
   decision: string;
   confidence: number | null;
@@ -823,7 +836,7 @@ export const triage = {
   /**
    * The Screener's answer for a new sender. Yes lets them in; Client does too
    * and adds them to the client list; Digest and No file their conversations
-   * here now and set the rule for the rest of their mail.
+   * here now and set the rule for the rest of their mail; one Undo takes it all back.
    */
   screen(conversation: Conversation, answer: ScreenAnswer) {
     const accountId = untracked(() => accountIdSignal());
@@ -844,7 +857,8 @@ export const triage = {
       return;
     }
     const theirs = untracked(() => queueOf(accountId)).conversations.filter((c) => covers(email, c.from?.email));
-    theirs.forEach((c, i) => decideOn(accountId, c, answer === "digest" ? "digest" : "noise", undefined, i === 0 ? saved : undefined));
+    const group = ++groupSerial;
+    theirs.forEach((c, i) => decideOn(accountId, c, answer === "digest" ? "digest" : "noise", undefined, i === 0 ? saved : undefined, group));
   },
 
   /** Every sender rule, read the first time they are asked for. */
