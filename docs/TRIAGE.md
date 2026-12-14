@@ -993,11 +993,12 @@ Watch ends after 30 days without new mail (setting), or when you stop it.
 - **Screener**: once a mailbox's past mail is imported, a conversation whose
   newest sender is new (no mail from them outside the Inbox in any mailbox,
   never written to, no sender rule, not a client) is flagged `screen`. While a
-  mailbox has any, *New senders (N)* comes before the queue, one row each with
+  mailbox has any, *New senders (N)* comes before the queue, one row per address
+  (its first three subjects, and how many conversations) with
   **Yes** (rule `screened_in`; the conversation stays in the queue), **Client**
   (the same, plus the client list), **Digest** and **No** (rule `digest` or
   `noise` for the address, and their queued conversations here are filed now,
-  each with Undo). **Later** leaves them in the queue for this run. Unlike the
+  one Undo for all of them). **Later** leaves them in the queue for this run. Unlike the
   design's *No*, there is no unsubscribe from the Screener row: the list
   headers are only known once a message is open.
 - **TLDR and reply suggestions**: once the reader holds the newest message's

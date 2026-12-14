@@ -14,7 +14,7 @@ import {
 import { inlineReplyAddresses, type InlineReplyMode } from "../compose/store";
 import { HeldReader, reader } from "../reader";
 import {
-  mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type ClientSuggestion, type Invitation, type Order, type Suggestion, type Rule, type SenderRule, type ThreadMessage, senderPattern,
+  bySender, mailboxLabel, triage, triageAccounts, type Conversation, type Deadline, type FollowUp, type ClientSuggestion, type Invitation, type Order, type Suggestion, type Rule, type SenderRule, type ThreadMessage, senderPattern,
 } from "./store";
 
 import { pretriage, type TriageView } from "./pretriage";
@@ -568,32 +568,48 @@ function ruleLabel(rule: string): string {
   return RULES.find((r) => r.value === rule)?.label ?? OTHER_RULES[rule] ?? rule;
 }
 
-/** New senders, before the queue: let each in, or file their mail for good. */
+/** The most subjects a new sender's row lists. */
+const SCREEN_SUBJECTS = 3;
+
+/** New senders, before the queue, one row each: let them in, or file their mail for good. */
 function Screener(props: { accountId: string; waiting: Conversation[] }) {
+  const senders = () => bySender(props.waiting);
   return (
     <Scroll testID="triage-screener" class="flex-1">
       <View class="px-6 py-4 gap-3">
         <View class="flex-row items-center gap-3">
-          <Text class={cx(TEXT.title, "flex-1")}>{`New senders (${props.waiting.length})`}</Text>
+          <Text class={cx(TEXT.title, "flex-1")}>{`New senders (${senders().length})`}</Text>
           <Button testID="triage-screen-later" variant="ghost" label="Later" onPress={() => triage.screenLater(props.accountId)} />
         </View>
         <Text class={TEXT.caption}>
-          You have never had mail from these senders or written to them. Yes lets them into the queue; Client also adds
-          them to the client list; Digest and No file their mail now and from now on.
+          You have never had mail from these addresses or written to them. Your answer covers everything from that
+          address. Yes lets it into the queue; Client also adds the sender to the client list; Digest and No file it now
+          and from now on.
         </Text>
-        <Each of={props.waiting} key={(c: Conversation) => c.threadId}>
-          {(c: () => Conversation) => (
-            <View testID={`triage-screen-${c().threadId}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
-              <View class="flex-1 gap-1">
-                <Text class={TEXT.captionStrong}>{sender(c())}</Text>
-                <Text class={TEXT.body}>{c().subject || "(no subject)"}</Text>
+        <Each of={senders()} key={(s: { key: string; conversations: Conversation[] }) => s.key}>
+          {(s: () => { key: string; conversations: Conversation[] }) => {
+            const first = () => s().conversations[0];
+            const more = () => s().conversations.length - SCREEN_SUBJECTS;
+            return (
+              <View testID={`triage-screen-${first().threadId}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
+                <View class="flex-1 gap-1">
+                  <Text class={TEXT.captionStrong}>
+                    {s().conversations.length > 1 ? `${sender(first())} · ${s().conversations.length} conversations` : sender(first())}
+                  </Text>
+                  <Each of={s().conversations.slice(0, SCREEN_SUBJECTS)} key={(c: Conversation) => c.threadId}>
+                    {(c: () => Conversation) => <Text class={TEXT.body}>{c().subject || "(no subject)"}</Text>}
+                  </Each>
+                  <If when={more() > 0}>
+                    <Text class={TEXT.caption}>{`and ${more()} more`}</Text>
+                  </If>
+                </View>
+                <Button testID={`triage-screen-yes-${first().threadId}`} label="Yes" onPress={() => triage.screen(first(), "yes")} />
+                <Button testID={`triage-screen-client-${first().threadId}`} label="Client" onPress={() => triage.screen(first(), "client")} />
+                <Button testID={`triage-screen-digest-${first().threadId}`} label="Digest" onPress={() => triage.screen(first(), "digest")} />
+                <Button testID={`triage-screen-no-${first().threadId}`} label="No" onPress={() => triage.screen(first(), "no")} />
               </View>
-              <Button testID={`triage-screen-yes-${c().threadId}`} label="Yes" onPress={() => triage.screen(c(), "yes")} />
-              <Button testID={`triage-screen-client-${c().threadId}`} label="Client" onPress={() => triage.screen(c(), "client")} />
-              <Button testID={`triage-screen-digest-${c().threadId}`} label="Digest" onPress={() => triage.screen(c(), "digest")} />
-              <Button testID={`triage-screen-no-${c().threadId}`} label="No" onPress={() => triage.screen(c(), "no")} />
-            </View>
-          )}
+            );
+          }}
         </Each>
       </View>
     </Scroll>

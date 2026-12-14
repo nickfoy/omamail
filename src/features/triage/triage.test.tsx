@@ -26,6 +26,8 @@ function conversation(n: number, ids: string[]) {
 
 type Options = {
   delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean; ai?: boolean;
+  /** Conversations 6 to 8 are from conversation 3's new sender too. */
+  sameSender?: boolean;
   /** Learning's suggestion for the first conversation, and how sure it is. */
   suggest?: number;
   /** Conversations 2 and 4 wait in the Noise pile. */
@@ -66,6 +68,7 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
                     : { decision: "noise", confidence: options.suggest, score: 0.99, reason: "14 of 15 from this sender went unread or to Noise" } },
                 { ...conversation(2, ["b1"]), ...(options.piles ? { band: "pile", suggestion: PILED } : {}) },
                 { ...conversation(3, ["c1"]), screen: options.screen === true, ...(options.openai ? { reading: true } : {}) },
+                ...(options.sameSender ? [6, 7, 8].map((n) => ({ ...conversation(n, [`f${n}`]), from: { name: "Sender 3", email: "S3@example.com" }, screen: true })) : []),
                 ...(options.piles ? [{ ...conversation(4, ["d1"]), band: "pile", suggestion: PILED },
                   { ...conversation(5, ["e1"]), band: "pile", suggestion: { ...PILED, decision: "finance" } }] : [])]
               : [];
@@ -523,9 +526,9 @@ test("triage lists the clients, adds one by hand and removes one", async () => {
   expect(changes).toEqual([{ key: "globex.example", client: true }, { key: "acme.example", client: false }]);
 });
 
-async function screening() {
+async function screening(options: Options = {}) {
   const calls: { method: string; params: any }[] = [];
-  const app = await open("../../../App.tsx", { modules: backend(calls, { screen: true }), width: 1280, height: 820, platform: "linux" });
+  const app = await open("../../../App.tsx", { modules: backend(calls, { screen: true, ...options }), width: 1280, height: 820, platform: "linux" });
   await app.waitFor("id:sidebar-triage");
   await app.press("id:sidebar-triage");
   await app.waitFor("text:New senders (1)");
@@ -540,6 +543,24 @@ test("triage screens a new sender first: No files their mail as Noise for good",
   expect(calls.find((c) => c.method === "triage.rule")?.params).toEqual({ pattern: "s3@example.com", rule: "noise" });
   expect(calls.find((c) => c.method === "triage.decide")?.params).toMatchObject({ threadId: "t3", decision: "noise" });
   expect(app.shows("text:Subject 1")).toBe(true);
+});
+
+test("triage Screener shows one row per sender, No files all their mail, and one Undo takes it back", async () => {
+  // Four conversations waiting, one address.
+  const { app, calls } = await screening({ sameSender: true });
+  expect(app.shows("text:Sender 3 <s3@example.com> · 4 conversations")).toBe(true);
+  expect(app.shows("text:Subject 7")).toBe(true);
+  expect(app.shows("text:Subject 8")).toBe(false);
+  expect(app.shows("text:and 1 more")).toBe(true);
+  expect(app.shows("id:triage-screen-t6")).toBe(false);
+  await app.press("id:triage-screen-no-t3");
+  await app.waitFor("id:triage-decisions");
+  expect(calls.filter((c) => c.method === "triage.decide").map((c) => c.params.threadId)).toEqual(["t3", "t6", "t7", "t8"]);
+  await settle();
+  await app.press("id:triage-undo");
+  await app.waitFor("text:New senders (1)");
+  expect(app.shows("text:Sender 3 <s3@example.com> · 4 conversations")).toBe(true);
+  await app.waitUntil(() => calls.some((c) => c.method === "triage.rule" && c.params.rule === null));
 });
 
 test("triage Screener Yes lets the sender in, and Later leaves them in the queue", async () => {
