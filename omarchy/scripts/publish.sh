@@ -2,7 +2,8 @@
 # Prepare one release PR: a release/X.Y.Z branch with the new version, whose
 # push runs release.yml. CI packages macOS, Linux and Windows, signs the update
 # manifest, tags and publishes the release, then verifies the public
-# downloads. Main stays PR-only: merge the release PR after it has published.
+# downloads. Main stays PR-only: once it has published, the release PR is set to
+# merge when its checks pass.
 set -euo pipefail
 fail() { printf 'publish: %s\n' "$1" >&2; exit 1; }
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -52,7 +53,7 @@ trap 'rm -f "$body_file"' EXIT
 cat >"$body_file" <<BODY
 Publish Omamail v$version from this branch. Release CI packages the app for macOS (Apple silicon), Linux (x86_64) and Windows (x86_64), signs the update manifest that installed apps check, creates the tag and the release, and verifies every public download.
 
-Merge this PR once the release is published and the required checks pass.
+This PR merges by itself once the release is published and the required checks pass.
 
 ## Release Notes
 
@@ -72,4 +73,9 @@ done
 [ -n "$run_id" ] || fail "no Release run appeared; inspect $pr_url and https://github.com/$repository/actions"
 gh run watch "$run_id" --exit-status
 echo "Published https://github.com/$repository/releases/tag/v$version"
-echo "Merge $pr_url once its checks pass"
+# Only now: a release that failed to publish must not reach main on green checks.
+if gh pr merge "$pr_url" --auto --merge; then
+  echo "$pr_url merges once its checks pass"
+else
+  echo "Auto-merge could not be turned on; merge $pr_url once its checks pass" >&2
+fi

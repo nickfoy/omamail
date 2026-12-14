@@ -15,7 +15,8 @@ case "$1 $2" in
   "api --paginate") exit "${PUBLISH_TEST_API_FAIL:-0}" ;;
   "pr create") echo https://github.com/huacnlee/omamail/pull/123 ;;
   "run list") echo 4242 ;;
-  "run watch") exit 0 ;;
+  "run watch") exit "${PUBLISH_TEST_RUN_FAIL:-0}" ;;
+  "pr merge") exit "${PUBLISH_TEST_MERGE_FAIL:-0}" ;;
   *) exit 2 ;;
 esac
 GH
@@ -76,6 +77,21 @@ grep -F 'run watch 4242 --exit-status' "$PUBLISH_TEST_LOG" >/dev/null
 ! grep -q 'workflow run' "$PUBLISH_TEST_LOG"
 grep -F 'https://github.com/huacnlee/omamail/releases/tag/v0.2.0' "$root/out" >/dev/null
 grep -F 'pull/123' "$root/out" >/dev/null
+# The PR is set to merge by itself, after the release run and never before it.
+test "$(tail -n 1 "$PUBLISH_TEST_LOG")" = "pr merge https://github.com/huacnlee/omamail/pull/123 --auto --merge"
+
+# A release that did not publish leaves its PR unarmed.
+fresh_checkout
+if PUBLISH_TEST_RUN_FAIL=1 publish 0.2.0 >"$root/out" 2>"$root/err"; then
+  echo "publish unexpectedly succeeded after a failed release run" >&2; exit 1
+fi
+grep -q '^run watch' "$PUBLISH_TEST_LOG"
+! grep -q '^pr merge' "$PUBLISH_TEST_LOG" || { echo "a failed release still armed its PR" >&2; exit 1; }
+
+# The release is out even when auto-merge cannot be turned on: say what is left.
+fresh_checkout
+PUBLISH_TEST_MERGE_FAIL=1 publish 0.2.0 >"$root/out" 2>"$root/err"
+grep -F 'merge https://github.com/huacnlee/omamail/pull/123 once its checks pass' "$root/err" >/dev/null
 
 # No argument prepares the next patch release.
 fresh_checkout
