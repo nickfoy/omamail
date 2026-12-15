@@ -26,6 +26,8 @@ function conversation(n: number, ids: string[]) {
 
 type Options = {
   delivered?: boolean; ruled?: boolean; list?: boolean; invite?: boolean; screen?: boolean; ai?: boolean;
+  /** Conversation 10 was answered from Outlook; `fails`: filing it does not reach Outlook. */
+  answered?: "files" | "fails";
   /** Conversations 6 to 8 are from conversation 3's new sender too. */
   sameSender?: boolean;
   /** Learning's suggestion for the first conversation, and how sure it is. */
@@ -80,9 +82,13 @@ function backend(calls: { method: string; params: any }[], options: Options = {}
                 learned: { decision: "noise", confidence: 0.8, score: 0.9, reason: "8 of 10 went unread" } };
             }
             const reading = list.filter((c: any) => c.reading === true).length;
-            return { result: { total: list.length, complete: true, conversations: list, ruled, deadlines: DEADLINES, reading, classifierError: null } };
+            const answered = options.answered && params.accountId === "m365:me@contoso.com" ? [conversation(10, ["x1"])] : [];
+            return { result: { total: list.length, complete: true, conversations: list, ruled, answered, deadlines: DEADLINES, reading, classifierError: null } };
           }
           case "triage.decide":
+            if (options.answered === "fails" && params.threadId === "t10") {
+              return { result: { decisionIds: [], succeededIds: [], failedIds: params.ids, error: "m365_unavailable" } };
+            }
             return { result: { decisionIds: params.ids.map((_: string, i: number) => 10 + i), succeededIds: params.ids, failedIds: [], error: null } };
           case "reader.open":
             return { result: {
@@ -449,6 +455,21 @@ test("triage files ruled conversations without asking and can take them all back
   await app.waitFor("text:Subject 8");
   const undo = calls.find((c) => c.method === "triage.undo");
   expect(undo?.params.decisionIds).toEqual([10, 10, 11]);
+});
+
+test("triage files a conversation you already answered as a reply, without asking", async () => {
+  const { app, calls } = await start({ answered: "files" });
+  await app.waitFor("text:Subject 1");
+  await settle();
+  const filed = calls.filter((c) => c.method === "triage.decide").map((c) => c.params);
+  expect(filed.map((p) => [p.threadId, p.ids, p.decision, p.source])).toEqual([["t10", ["x1"], "reply", "implicit"]]);
+  expect(app.shows("text:contoso.com 3")).toBe(true);
+});
+
+test("triage keeps an answered conversation in the queue when filing it does not reach Outlook", async () => {
+  const { app } = await start({ answered: "fails" });
+  // Three waiting, and the one that could not be filed is back at the end.
+  await app.waitFor("text:contoso.com 4");
 });
 
 test("triage Always saves a sender rule, files the conversation, and Undo takes both back", async () => {

@@ -92,6 +92,14 @@ the suggestion uses it.
 
 Sends go through Omamail's normal outbox with its short undo window.
 
+**Already answered.** A conversation you replied to after its newest waiting
+message (a message in Sent, later, addressed to that sender) is not shown: you
+answered it in Outlook, on a phone, or from Triage while its filing did not
+finish. Triage files it as Reply for you (`source: implicit`: archived naked,
+marked read), and it is listed in Auto-triaged as "you had replied", with Undo.
+Once undone, it stays in the queue for you to decide. A forward to someone else
+is not an answer. The queue reads the newest page of Sent before it is built.
+
 ## More one-click decisions
 
 Shown when they apply, beside the main buttons (R17):
@@ -619,8 +627,9 @@ Skip               —          —       —           never automated
   trips (keeping `Travel`), and reports exceptions (from known senders only: a
   stranger's "payment failed" is phishing's opening line) and watched mail
   once each, as desktop notifications that open Triage.
-- **Auto-triaged** lists the last 7 days of rule and automatic filing, with
-  Undo; an undo counts as a correction.
+- **Auto-triaged** lists the last 7 days of rule and automatic filing, and of
+  conversations filed because you had already replied, with Undo; an undo
+  counts as a correction.
 - **Store v3** (backed up to `triage.sqlite3.v2-backup` before the upgrade):
   `automation`, `notices`, `digests`, `digest_items`, `digest_votes`, `orders`,
   `trips`.

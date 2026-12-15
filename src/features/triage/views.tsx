@@ -153,7 +153,7 @@ export function AutoTriaged() {
               <View testID={`triage-auto-${f().threadId}`} class={cx("flex-row items-center gap-3 py-2 border-b", LINE.divider)}>
                 <View class="flex-1">
                   <Text class={TEXT.captionStrong}>
-                    {[who(f().from), name(f().decision), f().source === "rule" ? "by rule" : percent(f().confidence),
+                    {[who(f().from), name(f().decision), f().source === "rule" ? "by rule" : f().source === "implicit" ? "you had replied" : percent(f().confidence),
                       relativeTime(new Date(f().decidedAt), new Date())].filter(Boolean).join(" · ")}
                   </Text>
                   <Text class={TEXT.body}>{f().subject || "(no subject)"}</Text>

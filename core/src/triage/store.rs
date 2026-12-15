@@ -1025,6 +1025,57 @@ impl Store {
             .map_err(failed)
     }
 
+    /// A conversation's messages in Sent: `(date, recipients)` each, To and Cc lower case.
+    pub(crate) fn sent_in_thread(
+        &self,
+        account: &str,
+        thread_id: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, &'static str> {
+        self.conn
+            .prepare_cached(
+                "SELECT date, to_emails, cc_emails FROM messages
+                 WHERE account = ?1 AND thread_id = ?2 AND folder = 'sent' AND date IS NOT NULL",
+            )
+            .map_err(failed)?
+            .query_map(params![account, thread_id], |row| {
+                let list = |at: usize| -> rusqlite::Result<Vec<String>> {
+                    let raw: String = row.get(at)?;
+                    Ok(serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default())
+                };
+                let mut to = list(1)?;
+                to.extend(list(2)?);
+                Ok((
+                    row.get::<_, String>(0)?,
+                    to.into_iter().map(|e| e.to_lowercase()).collect(),
+                ))
+            })
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
+
+    /// Whether you took back a reply the app filed for you on any of `ids`: that conversation
+    /// stays yours to decide.
+    pub(crate) fn implicit_undone(
+        &self,
+        account: &str,
+        ids: &[String],
+    ) -> Result<bool, &'static str> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT 1 FROM decisions WHERE account = ?1 AND message_id = ?2
+                   AND source = 'implicit' AND undone_at IS NOT NULL LIMIT 1",
+            )
+            .map_err(failed)?;
+        for id in ids {
+            if statement.exists(params![account, id]).map_err(failed)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The messages of a conversation dated after `after`: `(folder, from_email)` each.
     pub(crate) fn later_in_thread(
         &self,
@@ -1530,7 +1581,7 @@ impl Store {
                         coalesce(m.from_email, ''), coalesce(m.from_name, '')
                  FROM decisions d
                  LEFT JOIN messages m ON m.account = d.account AND m.id = d.message_id
-                 WHERE d.source IN ('auto', 'rule') AND d.decided_at >= ?1
+                 WHERE d.source IN ('auto', 'rule', 'implicit') AND d.decided_at >= ?1
                  ORDER BY d.id DESC LIMIT 1000",
             )
             .map_err(failed)?
@@ -1956,6 +2007,58 @@ mod tests {
             to: vec!["me@example.org".into()],
             ..Message::default()
         }
+    }
+
+    #[test]
+    fn a_conversations_sent_mail_is_read_with_its_recipients_and_an_undone_filing_is_remembered() {
+        let mut store = Store::open_at(&scratch("sent-in-thread")).unwrap();
+        let account = "m365:me@example.org";
+        let mut reply = message("s1", "Re: Plan");
+        reply.date = Some("2026-12-15T00:21:18.000Z".into());
+        reply.to = vec!["Deb@Client.example".into()];
+        reply.cc = vec!["team@example.org".into()];
+        store.put_messages(account, "sent", &[reply]).unwrap();
+        store
+            .put_messages(account, "inbox", &[message("i1", "Plan")])
+            .unwrap();
+        assert_eq!(
+            store.sent_in_thread(account, "t1").unwrap(),
+            [(
+                "2026-12-15T00:21:18.000Z".to_owned(),
+                vec![
+                    "deb@client.example".to_owned(),
+                    "team@example.org".to_owned()
+                ]
+            )]
+        );
+        assert!(store.sent_in_thread(account, "t2").unwrap().is_empty());
+
+        let ids = ["i1".to_owned()];
+        let filed = store
+            .record(
+                account,
+                "t1",
+                "reply",
+                "implicit",
+                &[("i1".into(), serde_json::json!({}))],
+            )
+            .unwrap();
+        assert!(!store.implicit_undone(account, &ids).unwrap());
+        store.set_undone(&filed).unwrap();
+        assert!(store.implicit_undone(account, &ids).unwrap());
+        // Your own decision taken back is not the app's filing taken back.
+        let mut other = Store::open_at(&scratch("sent-in-thread-yours")).unwrap();
+        let yours = other
+            .record(
+                account,
+                "t1",
+                "done",
+                "you",
+                &[("i1".into(), serde_json::json!({}))],
+            )
+            .unwrap();
+        other.set_undone(&yours).unwrap();
+        assert!(!other.implicit_undone(account, &ids).unwrap());
     }
 
     #[test]
