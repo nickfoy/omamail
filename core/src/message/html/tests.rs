@@ -534,3 +534,45 @@ fn original_keeps_a_row_of_stories_as_columns() {
     let flat = sanitize(&long, &json!({})).unwrap();
     assert!(!flat["html"].as_str().unwrap().contains("<table"), "{flat}");
 }
+
+#[test]
+fn the_apps_document_keeps_the_senders_tables_and_the_oracle_still_flattens() {
+    let source = "<table width='100%'><tr><td align='center'><table width='600'><tr><td>Hello</td><td>There</td></tr></table></td></tr></table>";
+    let out = sanitize(source, &json!({"keepColors":true})).unwrap();
+    let document = out["document"].to_string();
+    // The app lays the tables out itself: both are still there, with their cells.
+    assert_eq!(
+        document.matches("\"name\":\"table\"").count(),
+        2,
+        "{document}"
+    );
+    assert_eq!(document.matches("\"name\":\"td\"").count(), 3, "{document}");
+    // The markup the size limits are measured on is flattened as before.
+    assert!(
+        !out["html"].as_str().unwrap().contains("<td"),
+        "{}",
+        out["html"]
+    );
+    let oracle = sanitize(source, &json!({"dropCentring":true})).unwrap();
+    assert!(
+        !oracle["document"].to_string().contains("\"td\""),
+        "{}",
+        oracle["document"]
+    );
+}
+
+#[test]
+fn a_hidden_picture_is_dropped_and_never_fetched() {
+    let source = "<img src='https://cdn.example.com/light.png' alt='Logo' width='180'>\
+                  <img src='https://cdn.example.com/dark.png' alt='Logo' width='180' style='display:none'>";
+    let out = sanitize(source, &json!({})).unwrap();
+    assert_eq!(
+        out["remoteImageSources"],
+        json!(["https://cdn.example.com/light.png"])
+    );
+    assert!(
+        !out["document"].to_string().contains("dark.png"),
+        "{}",
+        out["document"]
+    );
+}

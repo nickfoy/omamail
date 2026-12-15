@@ -399,3 +399,107 @@ test("sender colours are checked: no url, no unreadable text, nothing inside a l
   // Text colours are only taken on a sender's background: on the theme's they are the theme's.
   expect(html.toHtml(root(el("p", { style: "color:#777777" }, "Footer")))).toBe("<p>Footer</p>");
 });
+
+// ------------------------------------------------ the sender's layout, as a browser lays it out
+
+test("a table inside a centred cell starts its text at the left, as a browser draws it", () => {
+  // The common notification: a page-wide table, a centred cell, a 600 wide table of plain text.
+  const page = el("table", { role: "presentation", width: "100%" }, el("tr", {}, el("td", { align: "center" },
+    el("table", { role: "presentation", width: "600" }, el("tr", {}, el("td", { style: "padding:44px 40px" },
+      el("h1", {}, "Preparing for our meeting"), el("p", {}, "Ahead of our meeting, a short brief.")))))));
+  const out = html.toHtml(root(page));
+  // The table is centred at its width, its text back at the start, its padding kept.
+  expect(out).toContain('<omamail-box align="left" place="center" width="600">');
+  expect(out).toContain('<omamail-box padding="44 40 44 40"><div><h1>Preparing for our meeting</h1>');
+  // A `text-align` around a table does pass into it, as CSS does.
+  const styled = html.toHtml(root(el("div", { style: "text-align:center" }, el("table", { width: "600" }, el("tr", {}, el("td", {}, "Hi"))))));
+  expect(styled).toContain('<omamail-box align="center"><div><div><omamail-box width="600"><div>Hi</div>');
+});
+
+test("a block of `margin: 0 auto` and a max-width sits in the middle at that width", () => {
+  const out = html.toHtml(root(el("div", { style: "margin:0 auto;max-width:640px" }, el("p", {}, "Hi Nicholas,"))));
+  expect(out).toBe('<div><omamail-box place="center" width="640"><div><p>Hi Nicholas,</p></div></omamail-box></div>');
+});
+
+test("cells side by side keep their columns, and rows of as many cells share them", () => {
+  const row = (label: string, value: string) => el("tr", {}, el("td", {}, label), el("td", { align: "right" }, value));
+  const totals = el("table", { role: "presentation", width: "100%" }, row("Subtotal", "$34.90"), row("Shipping", "$6.76"), row("Taxes", "$0.00"));
+  const out = html.toHtml(root(totals));
+  expect(out.match(/<omamail-row /g)?.length).toBe(1);
+  expect(out).toMatch(/<omamail-row cols="[\d ,]+" rows="3" fill="">/);
+  expect(out.match(/<omamail-cell /g)?.length).toBe(6);
+  expect(out).toContain('<omamail-cell align="right" valign="middle"><div>$34.90</div></omamail-cell>');
+  // One filled cell beside a blank one reads as a block, as before.
+  const lone = html.toHtml(root(el("table", {}, el("tr", {}, el("td", {}, "Only this"), el("td", {}, " ")))));
+  expect(lone.includes("omamail-row")).toBe(false);
+});
+
+test("columns take the sender's widths, share the rest by what they hold, and stack when words would not fit", () => {
+  const spec = (min: number, max: number, px = 0, percent = 0) => ({ min, max, px, percent });
+  // A label and a value: as wide as they are, in a row that fills the room.
+  expect(html.columnWidths([spec(60, 60), spec(100, 400)], 600, true)).toEqual([60 + 140 * (60 / 460), 400 + 140 * (400 / 460)]);
+  // Not filling: as wide as the content.
+  expect(html.columnWidths([spec(60, 60), spec(100, 200)], 600, false)).toEqual([60, 200]);
+  // Shares of the row, and a fixed width beside a free one.
+  expect(html.columnWidths([spec(10, 50, 0, 45), spec(10, 50, 0, 55)], 600, false)).toEqual([270, 330]);
+  expect(html.columnWidths([spec(64, 64, 64), spec(100, 900)], 500, true)).toEqual([64, 436]);
+  // More words than room: stacked.
+  expect(html.columnWidths([spec(300, 500), spec(300, 500)], 500, true)).toBeNull();
+  // The body's size scales what the words need.
+  expect(html.columnWidths([spec(300, 300), spec(100, 100)], 500, false, 1.5)).toBeNull();
+  expect(html.parseColumns("10 50 0 45,1 2 3 4")).toEqual([spec(10, 50, 0, 45), spec(1, 2, 3, 4)]);
+});
+
+test("blocks set side by side with `display: inline-block` are columns, MJML's class widths too", () => {
+  const column = (share: string, text: string) => el("div", { class: "mj-column-per-" + share + " mj-outlook-group-fix", style: "display:inline-block;width:100%" }, el("p", {}, text));
+  const out = html.toHtml(root(el("div", {}, column("45", "Logo"), " ", column("55", "Nicholas Foy"))));
+  expect(out).toMatch(/<omamail-row cols="\d+ \d+ 0 45,\d+ \d+ 0 55" rows="1">/);
+  expect(out).toContain('<omamail-cell valign="top"><div><p>Logo</p></div></omamail-cell>');
+  // A lone one, or one as wide as the page, is a block.
+  expect(html.toHtml(root(el("div", {}, column("100", "Alone")))).includes("omamail-row")).toBe(false);
+});
+
+test("a header row of `th` around tables is layout, not data", () => {
+  const foundation = el("table", {}, el("tr", {}, el("th", {}, el("table", {}, el("tr", {}, el("td", {}, "Left")))), el("th", {}, el("table", {}, el("tr", {}, el("td", {}, "Right"))))));
+  expect(html.isDataTable(foundation)).toBe(false);
+});
+
+test("a link drawn as a button is a button: its colour, padding and corners, the whole of it the link", () => {
+  const button = el("a", { href: "https://example.com/renew", style: "display:inline-block;background:#F25242;color:#FFFFFF;font-weight:700;padding:15px 25px;border-radius:5px" }, "LOG IN TO UPDATE");
+  const out = html.toHtml(root(el("p", {}, button)));
+  expect(out).toBe('<div><div><omamail-button href="https://example.com/renew" bg="#f25242" fg="#ffffff" padding="15 25 15 25" radius="5" bold="">LOG IN TO UPDATE</omamail-button></div></div>');
+  // The only link in a painted box, padded, is that box's button.
+  const cell = el("table", { align: "center" }, el("tr", {}, el("td", { bgcolor: "#DB5526", align: "center" },
+    el("a", { href: "https://example.com/unskip", style: "display:block;padding:25px 60px;color:#FFF" }, " UNSKIP DELIVERY "))));
+  // Padding is capped as a box's is.
+  expect(html.toHtml(root(cell))).toContain('<omamail-button href="https://example.com/unskip" fg="#ffffff" padding="25 48 25 48" place="stretch">UNSKIP DELIVERY</omamail-button>');
+  // An unpadded link, a link around a picture, and a link that may not be followed stay as they are.
+  expect(html.toHtml(root(el("p", {}, el("a", { href: "https://example.com/", style: "background:#000" }, "Shop"))))).toBe('<p><a href="https://example.com/">Shop</a></p>');
+  expect(html.toHtml(root(el("a", { href: "https://example.com/", style: "background:#000;padding:10px" }, el("img", { src: tinyPng, alt: "Logo" })))).includes("omamail-button")).toBe(false);
+  expect(html.toHtml(root(el("a", { href: "http://10.0.0.1/", style: "background:#000;padding:10px" }, "Router"))).includes("omamail-button")).toBe(false);
+});
+
+test("text sizes are the sender's against the message's own body text", () => {
+  const out = html.toHtml(root(
+    el("h2", { style: "font-size:28px" }, "Your Order is Confirmed."),
+    el("div", { style: "font-size:14px" }, "Somewhere in a top-secret facility, your order is being prepped for shipment."),
+    el("p", { style: "font-size:11px" }, "Unsubscribe"),
+    el("h3", {}, "A heading of the app's size"),
+  ));
+  expect(out).toContain('<omamail-box size="2" heading=""><h2>Your Order is Confirmed.</h2></omamail-box>');
+  expect(out).toContain("<div>Somewhere in a top-secret");
+  expect(out).toContain('<omamail-box size="0.8"><p>Unsubscribe</p></omamail-box>');
+  expect(out).toContain("<h3>A heading of the app's size</h3>");
+  // A notification all in 11px reads at the body's size: nothing is resized.
+  const small = html.toHtml(root(el("td", { style: "font-size:11px" }, el("p", {}, "A key was added."), el("p", { style: "font-size:12px" }, "If this was not you, remove it."))));
+  expect(small.includes("size=")).toBe(false);
+  // A bold span is bold.
+  expect(html.toHtml(root(el("div", {}, el("span", { style: "font-weight:700" }, "$34.90"))))).toBe("<div><b>$34.90</b></div>");
+});
+
+test("a picture with a height and no width keeps the height, unless the height follows the width", () => {
+  const logo = el("img", { src: tinyPng, alt: "Logo", height: "28", style: "height:28px;width:auto" });
+  expect(html.toHtml(root(logo))).toBe('<img src="' + tinyPng + '" alt="Logo" height="28">');
+  const fluid = el("img", { src: tinyPng, alt: "Banner", height: "300", style: "width:100%;height:auto" });
+  expect(html.toHtml(root(fluid))).toBe('<img src="' + tinyPng + '" alt="Banner">');
+});
