@@ -40,6 +40,13 @@
 //!   its `confidence` shown when you decided, and keeps them with yours. `clientSuggestions {}`
 //!   proposes client domains.
 //!
+//! - Answered: a conversation you replied to after its newest waiting message (a message in Sent,
+//!   addressed to that sender, from Outlook, a phone, or a Triage reply whose filing did not
+//!   finish) is not in `conversations` but in `answered`; the app files it with
+//!   `decide {…, decision: "reply", source: "implicit"}`, which archives it and marks it read, and
+//!   it shows in Auto-triaged with Undo. Once undone it stays in the queue. `queue` reads the
+//!   newest page of Sent into the store first.
+//!
 //! Skip is not a decision: the screen moves on and nothing is recorded.
 //!
 //! Only Microsoft 365 accounts for now.
@@ -194,7 +201,8 @@ pub(super) async fn queue(params: &Value) -> Result<Value, &'static str> {
         Some("oldest") => (true, false),
         _ => return Err(INVALID),
     };
-    let (summaries, complete) = inbox(account).await?;
+    let (listed, _) = tokio::join!(inbox(account), recent_sent(account));
+    let (summaries, complete) = listed?;
     // OpenAI reads what it has not yet, behind the answer; `rebands` brings its verdicts in.
     let unread = conversations(&summaries, false);
     let owner = account.to_owned();
@@ -280,6 +288,34 @@ pub(super) async fn inbox(account: &str) -> Result<(Vec<Value>, bool), &'static 
     Ok((summaries, complete))
 }
 
+/// The newest page of Sent, into the store, so a reply sent anywhere (Outlook, a phone, or Triage
+/// whose filing did not finish) is known when the queue is built. Best effort: without it the
+/// store's older copy of Sent is used.
+async fn recent_sent(account: &str) {
+    let Ok(sent) = super::followups::list(account, "role:sent", 1).await else {
+        return;
+    };
+    let copies: Vec<_> = sent.iter().filter_map(message).collect();
+    if let Ok(mut store) = Store::open() {
+        let _ = store.put_messages(account, "sent", &copies);
+    }
+}
+
+/// Whether you answered a conversation after its newest waiting message: a message in Sent
+/// dated later and addressed to that message's sender. A forward to someone else is not an
+/// answer.
+pub(super) fn answered(sent: &[(String, Vec<String>)], latest: &str, sender: &str) -> bool {
+    let sender = sender.trim().to_lowercase();
+    let Ok(latest) = DateTime::parse_from_rfc3339(latest) else {
+        return false;
+    };
+    !sender.is_empty()
+        && sent.iter().any(|(date, to)| {
+            DateTime::parse_from_rfc3339(date).is_ok_and(|d| d > latest)
+                && to.iter().any(|t| *t == sender)
+        })
+}
+
 /// Conversations of the Inbox whose messages hold one of `categories` on purpose.
 fn holding(summaries: &[Value], category: &str) -> std::collections::HashSet<String> {
     summaries
@@ -340,6 +376,20 @@ pub(super) fn build(
             if let Some(rule) = rule_for(&rules, &sender).filter(|r| FILING.contains(r)) {
                 c["rule"] = json!(rule);
             }
+            // Answered since it came, and not taken back after the app filed it so before.
+            let ids: Vec<String> = c["ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.as_str().map(str::to_owned))
+                .collect();
+            if store
+                .sent_in_thread(account, &thread)
+                .is_ok_and(|sent| answered(&sent, c["date"].as_str().unwrap_or_default(), &sender))
+                && store.implicit_undone(account, &ids) == Ok(false)
+            {
+                c["answered"] = json!(true);
+            }
             let client = client_of(&clients, &sender).is_some();
             c["client"] = json!(client);
             if client {
@@ -381,7 +431,10 @@ pub(super) fn build(
             c["band"] = json!(bands.band(&c, never));
             c
         })
-        .partition(|c| c["rule"].is_null());
+        .partition(|c| c["rule"].is_null() && c["answered"].is_null());
+    // A conversation you answered is filed as a reply, ahead of any sender rule.
+    let (answered, ruled): (Vec<Value>, Vec<Value>) =
+        ruled.into_iter().partition(|c| c["answered"] == true);
     if priority {
         prioritize(&mut list);
     }
@@ -393,6 +446,7 @@ pub(super) fn build(
         "complete": complete,
         "conversations": list,
         "ruled": ruled,
+        "answered": answered,
         "deadlines": deadlines(),
     }))
 }
@@ -449,7 +503,10 @@ pub(super) fn change(
         // An answered invitation is done: the answer is in the calendar, sent by the app first.
         // Done: read, nothing to do (a thanks, an FYI). Archived like Noise, but it says nothing
         // against the sender, so learning keeps them apart.
-        "noise" | "digest" | "invite" | "done" => json!({"removeLabelIds": ["INBOX", "UNREAD"]}),
+        // Reply: a conversation you answered outside the app's Reply, filed for you.
+        "noise" | "digest" | "invite" | "done" | "reply" => {
+            json!({"removeLabelIds": ["INBOX", "UNREAD"]})
+        }
         // Filed: archived with the one category that says what kind of mail it is, so it can be
         // found by it in Outlook. Know mail also goes to Hermes's memory from the record kept here.
         "finance" | "order" | "know" | "trip" => json!({
@@ -580,6 +637,8 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         Some("rule") => "rule",
         // The runner, filing a conversation above an automatic threshold you turned on.
         Some("auto") => "auto",
+        // The app, filing a conversation you already answered (`answered` in the queue).
+        Some("implicit") => "implicit",
         _ => return Err(INVALID),
     };
     let account = account(&map)?.to_owned();
@@ -596,6 +655,10 @@ pub(super) async fn decide(params: &Value) -> Result<Value, &'static str> {
         Some(Value::String(due)) if DateTime::parse_from_rfc3339(due).is_ok() => Some(due.as_str()),
         Some(_) => return Err(INVALID),
     };
+    // Only a reply the app saw in Sent is filed as one; a reply sent from Triage is `replied`.
+    if (decision == "reply") != (source == "implicit") {
+        return Err(INVALID);
+    }
     if matches!(decision, "act" | "bill") != due.is_some() {
         return Err(INVALID);
     }
@@ -1173,6 +1236,63 @@ mod tests {
             "from": {"name": "Bob", "email": "bob@client.example"}, "to": [], "cc": [],
             "snippet": "", "unread": id == "b", "categories": categories,
         })
+    }
+
+    #[test]
+    fn a_conversation_is_answered_by_a_later_send_to_its_sender_not_by_a_forward_or_an_older_one() {
+        let latest = "2026-12-14T23:37:27.000Z";
+        let sent =
+            |date: &str, to: &[&str]| (date.to_owned(), to.iter().map(|t| t.to_string()).collect());
+        // You replied to her after her message: answered, whatever case her address came in.
+        assert!(answered(
+            &[sent("2026-12-15T00:21:18.000Z", &["deb@gldn.example"])],
+            latest,
+            "Deb@GLDN.example"
+        ));
+        // Your earlier reply, before her newest message, does not answer it.
+        assert!(!answered(
+            &[sent("2026-12-14T20:00:00.000Z", &["deb@gldn.example"])],
+            latest,
+            "deb@gldn.example"
+        ));
+        // A forward to a colleague is not an answer to her.
+        assert!(!answered(
+            &[sent("2026-12-15T00:21:18.000Z", &["sam@example.org"])],
+            latest,
+            "deb@gldn.example"
+        ));
+        // Nothing sent, an unknown sender, or an unreadable date: still waiting.
+        assert!(!answered(&[], latest, "deb@gldn.example"));
+        assert!(!answered(
+            &[sent("2026-12-15T00:21:18.000Z", &[""])],
+            latest,
+            ""
+        ));
+        assert!(!answered(
+            &[sent("yesterday", &["deb@gldn.example"])],
+            latest,
+            "deb@gldn.example"
+        ));
+        assert!(!answered(
+            &[sent("2026-12-15T00:21:18.000Z", &["deb@gldn.example"])],
+            "",
+            "deb@gldn.example"
+        ));
+    }
+
+    #[test]
+    fn a_reply_the_app_files_archives_it_and_marks_it_read() {
+        let prior = Message::default();
+        assert_eq!(
+            change("reply", &prior, None).unwrap(),
+            json!({"removeLabelIds": ["INBOX", "UNREAD"]})
+        );
+        let back = restore(
+            "reply",
+            &json!({"prior": {"categories": [], "flagStatus": "flagged", "unread": true}}),
+        );
+        assert_eq!(back["addLabelIds"], json!(["INBOX", "UNREAD"]));
+        assert_eq!(back["followUp"]["status"], "flagged");
     }
 
     #[test]

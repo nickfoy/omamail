@@ -33,7 +33,11 @@ const SENT_DAYS: i64 = 7;
 const STATES: [&str; 2] = ["Waiting", "Owe"];
 
 /// A page or more of one folder's summaries, newest first.
-async fn list(account: &str, query: &str, pages: usize) -> Result<Vec<Value>, &'static str> {
+pub(super) async fn list(
+    account: &str,
+    query: &str,
+    pages: usize,
+) -> Result<Vec<Value>, &'static str> {
     let mut summaries = Vec::new();
     let mut token = String::new();
     for _ in 0..pages {

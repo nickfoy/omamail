@@ -323,10 +323,11 @@ async function load(accountId: string) {
   patch(accountId, { state: "loading", error: "" });
   try {
     const answer = await call<{
-      conversations: Conversation[]; ruled?: (Conversation & { rule: Rule })[]; complete: boolean; deadlines: Deadline[];
-      reading?: number; classifierError?: string | null;
+      conversations: Conversation[]; ruled?: (Conversation & { rule: Rule })[]; answered?: Conversation[];
+      complete: boolean; deadlines: Deadline[]; reading?: number; classifierError?: string | null;
     }>("triage.queue", { accountId, order: untracked(() => orderSignal()) });
     void fileByRules(accountId, answer.ruled ?? []);
+    void fileAnswered(accountId, (answer.answered ?? []).filter((c) => !inFlight(accountId).has(c.threadId)));
     patch(accountId, {
       state: "ready",
       conversations: (answer.conversations ?? []).filter((c) => !inFlight(accountId).has(c.threadId)),
@@ -448,6 +449,28 @@ async function fileByRules(accountId: string, ruled: (Conversation & { rule: Rul
     set({ ...run });
   }
   set({ ...run, state: "done" });
+}
+
+/** Files the conversations you already answered (in Outlook, on a phone, or a Triage reply whose
+ * filing did not finish) as replies, behind the queue; they show in Auto-triaged with Undo. One
+ * that could not be filed comes back into the queue. */
+async function fileAnswered(accountId: string, answered: Conversation[]) {
+  for (const conversation of answered) {
+    let filed = false;
+    try {
+      const answer = await call<{ failedIds: string[] }>("triage.decide", {
+        accountId, threadId: conversation.threadId, ids: conversation.ids, decision: "reply", source: "implicit",
+      });
+      filed = (answer.failedIds?.length ?? 0) < conversation.ids.length;
+    } catch {
+      // It stays in the Inbox: it is yours to decide.
+    }
+    if (filed) continue;
+    const q = untracked(() => queueOf(accountId));
+    if (!q.conversations.some((c) => c.threadId === conversation.threadId)) {
+      patch(accountId, { conversations: [...q.conversations, conversation] });
+    }
+  }
 }
 
 /** The pattern of a rule for a conversation's sender: their address, or their domain. */

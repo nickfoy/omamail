@@ -100,7 +100,8 @@ export interface Filed {
   accountId: string;
   threadId: string;
   decision: string;
-  source: "auto" | "rule";
+  /** `implicit`: a conversation you had already answered, filed as a reply. */
+  source: "auto" | "rule" | "implicit";
   confidence: number | null;
   decidedAt: string;
   subject: string;
