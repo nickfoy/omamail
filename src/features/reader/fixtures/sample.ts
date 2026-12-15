@@ -279,3 +279,36 @@ export function narrowPreviewResource(): Record<string, any> {
     },
   };
 }
+
+/** A receipt laid out as mail is: a page-wide table, a centred cell, a 600
+ * wide table of plain text in it (whose text starts at the left again), a
+ * headline over 14px text, totals in two columns, and a link drawn as a
+ * button. Original only, as a browser would lay it out. Synthetic. */
+export const LAYOUT_LINES = {
+  headline: "Your order is confirmed.",
+  body: "Somewhere in a warehouse, your order is being prepped for shipment.",
+  label: "Subtotal",
+  value: "$34.90",
+  button: "View your order",
+};
+export function layoutResource(): Record<string, any> {
+  const full = smallTypeResource();
+  const total = (label: string, value: string) => el("tr", {}, el("td", { style: "font-size:14px" }, text(label)), el("td", { align: "right", style: "font-size:14px" }, text(value)));
+  const document = root(
+    el("table", { role: "presentation", width: "100%" }, el("tr", {}, el("td", { align: "center" },
+      el("table", { role: "presentation", width: "600" }, el("tr", {}, el("td", { style: "padding:24px 32px;font-size:14px" },
+        el("h2", { style: "font-size:28px" }, text(LAYOUT_LINES.headline)),
+        el("p", {}, text(LAYOUT_LINES.body)),
+        el("table", { role: "presentation", width: "100%" }, total(LAYOUT_LINES.label, LAYOUT_LINES.value), total("Shipping", "$6.76")),
+        el("p", {}, el("a", { href: "https://shop.example.com/orders/3630", style: "display:inline-block;background:#000000;color:#ffffff;padding:8px 14px;border-radius:10px" }, text(LAYOUT_LINES.button))),
+      ))),
+    ))),
+  );
+  const plain = Object.values(LAYOUT_LINES).join("\n\n");
+  return {
+    ...full,
+    nativeSummary: { ...full.nativeSummary, subject: "Order #3630 confirmed" },
+    nativeContent: { ...full.nativeContent, body: { text: plain, source: "html", bodyDirection: "ltr" } },
+    nativeRender: { ...full.nativeRender, document, plainText: { text: plain, images: [], bodyDirection: "ltr" } },
+  };
+}

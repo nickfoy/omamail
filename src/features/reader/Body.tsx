@@ -9,6 +9,7 @@
 import { computed, Image, Text, View } from "nsh";
 import {
   TextView,
+  type TextViewBlock,
   type TextViewClasses,
   type TextViewCustomNode,
   type TextViewDocument,
@@ -112,8 +113,13 @@ function BodyImage(props: { image: TextViewImage; column: number; align?: string
   );
 }
 
-/** The sender's boxes, which `toHtml` writes as `<omamail-box>`. */
-const BOX_EXTENSIONS = [{ name: "box", tag: Html.BOX_TAG }];
+/** The sender's boxes, rows of columns and buttons, as `toHtml` writes them. */
+const BOX_EXTENSIONS = [
+  { name: "box", tag: Html.BOX_TAG },
+  { name: "row", tag: Html.ROW_TAG },
+  { name: "cell", tag: Html.CELL_TAG },
+  { name: "button", tag: Html.BUTTON_TAG },
+];
 
 /** What the body's text views share, nested boxes included. */
 interface BodyText {
@@ -122,6 +128,8 @@ interface BodyText {
   column: number;
   /** The alignment around: what a picture of its own line follows. */
   align?: "left" | "center" | "right";
+  /** The body's font size, which a box's `size` (against the body) multiplies. */
+  base: number;
   onLink: (url: string) => void;
   onSelection?: (text: string) => void;
 }
@@ -150,7 +158,29 @@ function boxDocument(node: TextViewCustomNode): TextViewDocument {
  * corners, its width, centred when the sender centred it, and its text in
  * the colour and alignment `toHtml` worked out, as a browser draws it.
  */
-function BodyBox(props: { node: TextViewCustomNode; text: BodyText }) {
+/** The styles of text `size` times the body's: a heading the sender sized, too. */
+function sizedStyles(s: TextViewStyles, base: number, size: number, heading: boolean, extra: object): TextViewStyles {
+  const fontSize = Math.max(7, Math.round(base * size));
+  // Larger type sets tighter, as the sender's headlines do.
+  const type = { fontSize, lineHeight: Math.round(fontSize * (size > 1.3 ? 1.25 : 1.45)) };
+  const headings = heading ? { heading1: type, heading2: type, heading3: type, heading4: type, heading5: type, heading6: type } : {};
+  return {
+    ...s,
+    root: [s.root, type, extra],
+    paragraph: [s.paragraph, type, extra],
+    listItem: [s.listItem, type, extra],
+    heading: [s.heading, extra],
+    ...headings,
+  };
+}
+
+/** A box's size against the body, as `toHtml` wrote it; undefined when it keeps the one around. */
+function sizeOf(value: string | undefined): number | undefined {
+  const n = Number(value);
+  return value !== undefined && Number.isFinite(n) && n >= 0.5 && n <= 3 ? n : undefined;
+}
+
+function BodyBox(props: { node: TextViewCustomNode; text: BodyText; width?: number }) {
   const a = props.node.attributes ?? {};
   const bg = boxColor(a.bg);
   const fg = boxColor(a.fg);
@@ -162,8 +192,13 @@ function BodyBox(props: { node: TextViewCustomNode; text: BodyText }) {
   const radius = points(a.radius)[0] ?? 0;
   const place = a.place === "center" ? "center" : a.table !== undefined ? "flex-start" : "stretch";
   const textStyle = { ...(fg ? { color: fg } : {}), ...(own ? { textAlign: own } : {}) };
+  const size = sizeOf(a.size);
   const styles = computed<TextViewStyles>(() => {
     const s = props.text.styles;
+    if (size !== undefined) {
+      const sized = sizedStyles(s, props.text.base, size, a.heading !== undefined, textStyle);
+      return { ...sized, link: fg ? [s.link, { color: fg }] : s.link };
+    }
     return {
       ...s,
       root: [s.root, textStyle],
@@ -183,10 +218,13 @@ function BodyBox(props: { node: TextViewCustomNode; text: BodyText }) {
       return styles();
     },
     get column() {
-      const around = props.text.column;
-      return (width > 0 ? Math.min(width, around) : around) - (pad[1] ?? 0) - (pad[3] ?? 0);
+      const around = props.width ?? props.text.column;
+      return Math.max(24, (width > 0 ? Math.min(width, around) : around) - (pad[1] ?? 0) - (pad[3] ?? 0));
     },
     align,
+    get base() {
+      return props.text.base;
+    },
     get onLink() {
       return props.text.onLink;
     },
@@ -203,13 +241,104 @@ function BodyBox(props: { node: TextViewCustomNode; text: BodyText }) {
         paddingBottom: pad[2] ?? 0,
         paddingLeft: pad[3] ?? 0,
         borderRadius: radius,
-        alignSelf: place,
-        width: width > 0 ? width : undefined,
+        alignSelf: props.width !== undefined ? "stretch" : place,
+        width: props.width ?? (width > 0 ? width : undefined),
         maxWidth: "100%",
       }}
     >
       <BodyTextView document={boxDocument(props.node)} text={text} />
     </View>
+  );
+}
+
+/** The cells of a row of columns, in order, as `toHtml` wrote them. */
+function cellsOf(node: TextViewCustomNode): TextViewCustomNode[] {
+  return (node.children ?? []).filter((b): b is TextViewBlock & { type: "custom" } => b.type === "custom" && b.name === "cell");
+}
+
+const VALIGN = { top: "flex-start", middle: "center", bottom: "flex-end" } as const;
+
+/**
+ * Rows of columns (`<omamail-row>`): each row's cells side by side at the
+ * widths `columnWidths` gives the room there is, the same in every row so
+ * they line up. When the words would not fit side by side, the cells stack.
+ */
+function BodyRow(props: { node: TextViewCustomNode; text: BodyText }) {
+  const a = props.node.attributes ?? {};
+  const columns = Html.parseColumns(a.cols);
+  const cells = cellsOf(props.node);
+  const per = Math.max(1, columns.length);
+  const rows: TextViewCustomNode[][] = [];
+  for (let at = 0; at < cells.length; at += per) rows.push(cells.slice(at, at + per));
+  const widths = computed(() => Html.columnWidths(columns, props.text.column, a.fill !== undefined, props.text.base / BODY_SIZE));
+  const place = a.place === "center" ? "center" : a.place === "right" ? "flex-end" : "flex-start";
+  return (
+    <View style={{ alignSelf: widths() ? place : "stretch", maxWidth: "100%" }}>
+      <Each of={rows}>
+        {(row) => (
+          <View style={{ flexDirection: widths() ? "row" : "column", alignItems: "stretch" }}>
+            <Each of={row()}>
+              {(cell, i) => (
+                <View style={{ justifyContent: VALIGN[(cell().attributes?.valign ?? "middle") as keyof typeof VALIGN] ?? "center", width: widths()?.[i()] }}>
+                  <BodyBox node={cell()} text={props.text} width={widths()?.[i()] ?? props.text.column} />
+                </View>
+              )}
+            </Each>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+/**
+ * A link the sender drew as a button: its label on its colour, padded and
+ * rounded as sent, and the whole of it the link. The address was checked
+ * by `toHtml` and is checked again where it opens.
+ */
+function BodyButton(props: { node: TextViewCustomNode; text: BodyText }) {
+  const a = props.node.attributes ?? {};
+  const pad = points(a.padding);
+  const size = sizeOf(a.size) ?? 1;
+  const fontSize = Math.max(7, Math.round(props.text.base * size));
+  const place = a.place === "stretch" ? "stretch" : a.place === "center" ? "center" : a.place === "right" ? "flex-end" : "flex-start";
+  const label = props.node.text || "Link";
+  return (
+    <View
+      accessibilityLabel={label}
+      onPress={() => props.text.onLink(a.href ?? "")}
+      style={{
+        backgroundColor: boxColor(a.bg),
+        paddingTop: Math.max(pad[0] ?? 0, 4),
+        paddingRight: Math.max(pad[1] ?? 0, 8),
+        paddingBottom: Math.max(pad[2] ?? 0, 4),
+        paddingLeft: Math.max(pad[3] ?? 0, 8),
+        borderRadius: points(a.radius)[0] ?? 0,
+        alignSelf: place,
+        maxWidth: "100%",
+        cursor: "pointer",
+      }}
+    >
+      <Text
+        class={cx(!boxColor(a.fg) && "text-primary underline", a.bold !== undefined && "font-semibold")}
+        style={{ fontSize, lineHeight: Math.round(fontSize * 1.25), textAlign: "center", ...(boxColor(a.fg) ? { color: boxColor(a.fg) } : {}) }}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+/** A custom node of the body's, by the element `toHtml` wrote it as. */
+function BodyCustom(props: { node: TextViewCustomNode; text: BodyText }) {
+  return (
+    <If when={props.node.name === "row"} else={
+      <If when={props.node.name === "button"} else={<BodyBox node={props.node} text={props.text} />}>
+        <BodyButton node={props.node} text={props.text} />
+      </If>
+    }>
+      <BodyRow node={props.node} text={props.text} />
+    </If>
   );
 }
 
@@ -231,7 +360,7 @@ function BodyTextView(props: {
       classes={props.text.classes}
       styles={props.text.styles}
       extensions={BOX_EXTENSIONS}
-      renderCustom={(node) => <BodyBox node={node} text={props.text} />}
+      renderCustom={(node) => <BodyCustom node={node} text={props.text} />}
       renderImage={(image) => <BodyImage image={image} column={props.text.column} align={props.text.align} />}
       onLinkPress={(e) => props.text.onLink(e.url)}
       onImagePress={(e) => {
@@ -335,7 +464,7 @@ export function Body(props: BodyProps) {
           <BodyTextView
             testID="message-body-text"
             html={html()}
-            text={{ classes: classes(), styles: styles(), column: measure(), onLink: props.onLink, onSelection: props.onSelection }}
+            text={{ classes: classes(), styles: styles(), column: measure(), base: size(), onLink: props.onLink, onSelection: props.onSelection }}
             textRef={props.textRef}
           />
         }

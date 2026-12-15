@@ -25,60 +25,11 @@
 // No style, class, id, colour, background or url() can survive by being
 // missed, because nothing is copied that is not named above.
 import type { TextViewBlock, TextViewDocument, TextViewInline } from "nsh/base";
+import { type ColumnSpec, columnSpecs, columnsAttribute, inlineColumn, type TypeScale, typeScale } from "./layout";
+import { attributeValue, cellsOf, decodeReferences, hasAttribute, type HtmlNode, isBlankText, nameOf, ownRows, pixels, styleValue, textOf } from "./tree";
 
-// ================================================================ the tree
-
-/** A node of the backend's sanitized tree (core/src/message/html/tree.rs). */
-export interface HtmlNode {
-  type: "root" | "element" | "text";
-  name?: string;
-  attrs?: { name: string; value?: string | null }[];
-  children?: HtmlNode[];
-  text?: string;
-  selfClosing?: boolean;
-  raw?: boolean;
-}
-
-export function attributeValue(node: HtmlNode | null | undefined, name: string): string {
-  const attrs = node?.attrs ?? [];
-  for (const attr of attrs) {
-    if (attr.name === name) return attr.value === null || attr.value === undefined ? "" : String(attr.value);
-  }
-  return "";
-}
-
-function hasAttribute(node: HtmlNode, name: string): boolean {
-  return (node.attrs ?? []).some((attr) => attr.name === name);
-}
-
-// ============================================================== references
-//
-// src="&#104;ttps://tracker/x.png" is a real https fetch while a check reading
-// the raw attribute text sees something that starts with an "&". The named
-// references mail actually uses; an unknown one is left as written.
-const NAMED_REFERENCES: Record<string, string> = {
-  amp: "&", quot: "\"", apos: "'", lt: "<", gt: ">", sol: "/", colon: ":",
-  nbsp: " ", ensp: " ", emsp: " ", thinsp: " ",
-  mdash: "—", ndash: "–", hellip: "…", bull: "•",
-  lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
-  middot: "·", copy: "©", reg: "®", trade: "™",
-  deg: "°", times: "×", laquo: "«", raquo: "»",
-  euro: "€", pound: "£", yen: "¥", cent: "¢", sect: "§",
-};
-
-export function decodeReferences(text: unknown): string {
-  return String(text ?? "").replace(/&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);?/g, (match, body: string) => {
-    if (body.charAt(0) !== "#") {
-      const named = NAMED_REFERENCES[body.toLowerCase()];
-      return named === undefined ? match : named;
-    }
-    const code = body.charAt(1) === "x" || body.charAt(1) === "X"
-      ? parseInt(body.substring(2), 16)
-      : parseInt(body.substring(1), 10);
-    if (!isFinite(code) || code < 0 || code > 0x10ffff) return match;
-    return String.fromCodePoint(code);
-  });
-}
+export { attributeValue, decodeReferences, type HtmlNode } from "./tree";
+export { columnWidths, parseColumns } from "./layout";
 
 // ===================================================================== URLs
 
@@ -456,12 +407,48 @@ interface SerializeState {
   insideLink: number;
   /** Inside a table's cell: a box there would be inline, so none opens. */
   insideCell: number;
+  /** Inside a heading: its content is inline, so no box or button opens. */
+  insideHeading: number;
   /** The sender's colours and alignment around the node being written. */
   box: BoxContext;
+  /** How large each text is against the message's body text. */
+  scale: TypeScale;
 }
 
+/** Blocks a browser sets side by side (`display: inline-block`), at most this many in a row. */
+const MOST_COLUMNS = 8;
+
 function serializeChildren(node: HtmlNode, state: SerializeState, depth: number) {
-  for (const child of node.children ?? []) serializeNode(child, state, depth + 1);
+  const children = node.children ?? [];
+  for (let i = 0; i < children.length; i++) {
+    const run = inlineRun(children, i, state);
+    if (run) {
+      serializeColumns([run.nodes.map((n) => ({ node: n, cell: false }))], run.columns, false, state, depth, true);
+      i = run.end;
+      continue;
+    }
+    serializeNode(children[i], state, depth + 1);
+  }
+}
+
+/** The blocks from `start` a browser sets side by side, with only whitespace between them. */
+function inlineRun(children: HtmlNode[], start: number, state: SerializeState): { nodes: HtmlNode[]; columns: ColumnSpec[]; end: number } | null {
+  if (state.insideCell > 0 || state.insideLink > 0 || state.insideHeading > 0) return null;
+  const nodes: HtmlNode[] = [];
+  const columns: ColumnSpec[] = [];
+  let end = start;
+  for (let i = start; i < children.length && nodes.length < MOST_COLUMNS; i++) {
+    const child = children[i];
+    if (isBlankText(child)) continue;
+    const name = nameOf(child);
+    const column = name === "div" || name === "table" || name === "section" ? inlineColumn(child, state.scale) : null;
+    if (!column) break;
+    nodes.push(child);
+    columns.push(column);
+    end = i;
+  }
+  if (nodes.length < 2 || columns.reduce((total, c) => total + c.percent, 0) > 101) return null;
+  return { nodes, columns, end };
 }
 
 // ------------------------------------------------------- layout tables
@@ -471,32 +458,12 @@ function serializeChildren(node: HtmlNode, state: SerializeState, depth: number)
 // are bordered boxes with header-styled text. Only a table that holds data
 // stays a table; a layout table leaves as its cells, each a block.
 
-const ROW_GROUPS: Record<string, true> = { thead: true, tbody: true, tfoot: true };
 /** What a data cell does not hold: a cell with these is a layout box. */
 const LAYOUT_CONTENT: Record<string, true> = {
   table: true, p: true, div: true, ul: true, ol: true, dl: true, blockquote: true, pre: true, img: true,
   h1: true, h2: true, h3: true, h4: true, h5: true, h6: true, section: true, article: true, center: true,
 };
 const NUMERIC_CELL = /^[\s$€£¥%+\-−.,:()/\d]*\d[\s$€£¥%+\-−.,:()/\d]*$/;
-
-function nameOf(node: HtmlNode): string {
-  return node.type === "element" ? String(node.name ?? "").toLowerCase() : "";
-}
-
-/** The table's own rows: not those of a table nested in a cell. */
-function ownRows(table: HtmlNode): HtmlNode[] {
-  const rows: HtmlNode[] = [];
-  for (const child of table.children ?? []) {
-    const name = nameOf(child);
-    if (name === "tr") rows.push(child);
-    else if (ROW_GROUPS[name]) for (const row of child.children ?? []) if (nameOf(row) === "tr") rows.push(row);
-  }
-  return rows;
-}
-
-function cellsOf(row: HtmlNode): HtmlNode[] {
-  return (row.children ?? []).filter((c) => nameOf(c) === "td" || nameOf(c) === "th");
-}
 
 function holdsLayout(node: HtmlNode, depth: number): boolean {
   if (depth > MAX_DEPTH) return true;
@@ -506,10 +473,8 @@ function holdsLayout(node: HtmlNode, depth: number): boolean {
   return false;
 }
 
-function textOf(node: HtmlNode, depth = 0): string {
-  if (depth > MAX_DEPTH) return "";
-  if (node.type === "text") return node.raw ? "" : String(node.text ?? "");
-  return (node.children ?? []).map((c) => textOf(c, depth + 1)).join("");
+function holdsTable(node: HtmlNode, depth: number): boolean {
+  return depth <= MAX_DEPTH && (node.children ?? []).some((c) => nameOf(c) === "table" || holdsTable(c, depth + 1));
 }
 
 /**
@@ -523,9 +488,10 @@ export function isDataTable(table: HtmlNode): boolean {
   if ((table.children ?? []).some((c) => nameOf(c) === "caption" || nameOf(c) === "thead")) return true;
   const rows = ownRows(table);
   const cells = rows.map(cellsOf);
-  if (cells.some((row) => row.some((cell) => nameOf(cell) === "th"))) return true;
-  if (rows.length < 2 || cells.some((row) => row.length < 2)) return false;
   const all = cells.reduce<HtmlNode[]>((out, row) => out.concat(row), []);
+  // Layout is written in `th` too (Foundation's columns), a table in each: a header row holds words.
+  if (cells.some((row) => row.some((cell) => nameOf(cell) === "th"))) return !all.some((cell) => holdsTable(cell, 0));
+  if (rows.length < 2 || cells.some((row) => row.length < 2)) return false;
   if (all.some((cell) => holdsLayout(cell, 0))) return false;
   const numbers = all.filter((cell) => NUMERIC_CELL.test(decodeReferences(textOf(cell)).trim())).length;
   return numbers * 2 >= all.length;
@@ -607,10 +573,37 @@ function isPictureRow(cells: HtmlNode[]): boolean {
   return cells.every((cell) => isEmptyCell(cell) || isStoryCell(cell)) && stories >= 2 && stories <= 3;
 }
 
-/** A layout table as its cells, in reading order, each a block; picture rows stay rows. */
+/** A cell that holds something, and is not only a gap between the others. */
+function isBlankCell(cell: HtmlNode): boolean {
+  return isEmptyCell(cell) && imagesIn(cell) === 0;
+}
+
+/** A row nothing of its own draws (no background, no alignment): rows like it line up as one grid. */
+function isPlainRow(row: HtmlNode): boolean {
+  return backgroundOf(row) === "" && alignOf(row) === "";
+}
+
+function spans(cell: HtmlNode): boolean {
+  return Number(numeric(attributeValue(cell, "colspan"), 64) || 1) > 1 || Number(numeric(attributeValue(cell, "rowspan"), 64) || 1) > 1;
+}
+
+/** Two or more cells with something in them, side by side, in no more columns than a row can show. */
+function isColumnRow(cells: HtmlNode[]): boolean {
+  return cells.length >= 2 && cells.length <= MOST_COLUMNS && !cells.some(spans) && cells.filter((c) => !isBlankCell(c)).length >= 2;
+}
+
+/**
+ * A layout table as a browser draws it: a row of two or more filled cells
+ * keeps its columns (`<omamail-row>`, laid out by Body), and rows of as many
+ * cells in turn share them, so a label and its value line up down a list.
+ * A row of pictures stays a row of the table; any other row reads as its
+ * cells, each a block.
+ */
 function serializeLayoutTable(table: HtmlNode, state: SerializeState, depth: number) {
   inBox(table, state, () => {
-    for (const row of ownRows(table)) {
+    const rows = ownRows(table);
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
       const cells = cellsOf(row);
       if (isPictureRow(cells)) {
         state.out.push("<table><tr>");
@@ -625,16 +618,68 @@ function serializeLayoutTable(table: HtmlNode, state: SerializeState, depth: num
         state.out.push("</tr></table>");
         continue;
       }
-      for (const cell of cells) {
-        if (isEmptyCell(cell)) continue;
-        inBox(cell, state, () => {
-          state.out.push("<div>");
-          serializeChildren(cell, state, depth + 2);
-          state.out.push("</div>");
-        });
+      if (isColumnRow(cells) && state.insideCell === 0 && state.insideLink === 0) {
+        const group = [cells];
+        while (isPlainRow(row) && r + 1 < rows.length && isPlainRow(rows[r + 1])) {
+          const next = cellsOf(rows[r + 1]);
+          if (next.length !== cells.length || next.some(spans) || isPictureRow(next)) break;
+          group.push(next);
+          r++;
+        }
+        const fill = tableFills(table, state.box);
+        inBox(row, state, () => serializeColumns(group.map((g) => g.map((node) => ({ node, cell: true }))), columnSpecs(group, state.scale), fill, state, depth + 2, false));
+        continue;
       }
+      inBox(row, state, () => {
+        for (const cell of cells) {
+          if (isEmptyCell(cell)) continue;
+          inBox(cell, state, () => {
+            state.out.push("<div>");
+            serializeChildren(cell, state, depth + 2);
+            state.out.push("</div>");
+          });
+        }
+      });
     }
   });
+}
+
+/** The element Body lays out as columns: `cols` and `rows` as `columnsAttribute` writes them. */
+export const ROW_TAG = "omamail-row";
+/** One cell of a row of columns, in order, row after row. */
+export const CELL_TAG = "omamail-cell";
+
+/**
+ * Rows of columns: one `<omamail-row>` holding each cell as an
+ * `<omamail-cell>`, first row first. A cell is the sender's `td` (its
+ * colours, padding and alignment as a box's) or, from `display`, a block
+ * written whole inside a plain cell.
+ */
+function serializeColumns(rows: { node: HtmlNode; cell: boolean }[][], columns: ColumnSpec[], fill: boolean, state: SerializeState, depth: number, inline: boolean) {
+  let open = "<" + ROW_TAG + attribute("cols", columnsAttribute(columns)) + attribute("rows", String(rows.length));
+  if (fill) open += attribute("fill", "");
+  // Blocks side by side sit where the text around them does.
+  if (inline && state.box.align !== "") open += attribute("place", state.box.align);
+  state.out.push("<div>" + open + ">");
+  for (const row of rows) {
+    for (const { node, cell } of row) {
+      const valign = (styleValue(node, "vertical-align") || attributeValue(node, "valign")).trim().toLowerCase();
+      const extra = attribute("valign", valign === "top" || valign === "bottom" ? valign : valign === "baseline" ? "top" : inline ? "top" : "middle");
+      if (!cell) {
+        state.out.push("<div><" + CELL_TAG + extra + ">");
+        if (!isEmptyCell(node) || imagesIn(node) > 0) serializeNode(node, state, depth + 1);
+        state.out.push("</" + CELL_TAG + "></div>");
+        continue;
+      }
+      inBox(node, state, () => {
+        if (isBlankCell(node)) return;
+        state.out.push("<div>");
+        serializeChildren(node, state, depth + 1);
+        state.out.push("</div>");
+      }, extra);
+    }
+  }
+  state.out.push("</" + ROW_TAG + "></div>");
 }
 
 // ------------------------------------------------------- the sender's boxes
@@ -651,7 +696,7 @@ function serializeLayoutTable(table: HtmlNode, state: SerializeState, depth: num
 export const BOX_TAG = "omamail-box";
 /** Elements whose colour and alignment become a box. */
 const BOX_ELEMENTS: Record<string, true> = {
-  body: true, div: true, p: true, center: true, table: true, td: true, th: true,
+  body: true, div: true, p: true, center: true, table: true, tr: true, td: true, th: true, ul: true, ol: true,
   h1: true, h2: true, h3: true, h4: true, h5: true, h6: true,
   section: true, article: true, header: true, footer: true, main: true, aside: true, address: true,
 };
@@ -679,9 +724,15 @@ interface BoxContext {
    * (and which centres the tables inside, as `text-align` does not).
    */
   byAttribute: boolean;
+  /** The text size against the body's (`typeScale`): 1 is the body's. */
+  size: number;
+  /** The width there is, in points, as far as the sender's widths say: what a narrower box is placed in. */
+  width: number;
 }
 
-const NO_BOX: BoxContext = { bg: "", fg: "", senderFg: "", align: "", byAttribute: false };
+/** Original's widest column (Body's ORIGINAL_LIMIT). */
+const PAGE_WIDTH = 800;
+const NO_BOX: BoxContext = { bg: "", fg: "", senderFg: "", align: "", byAttribute: false, size: 1, width: PAGE_WIDTH };
 
 function hex2(n: number): string {
   return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
@@ -723,17 +774,6 @@ export function readableOn(bg: string, fg: string): string {
   return contrast("#ffffff", bg) >= 3 ? "#ffffff" : "#1a1a1a";
 }
 
-function styleValue(node: HtmlNode, property: string): string {
-  const style = decodeReferences(attributeValue(node, "style"));
-  let found = "";
-  for (const declaration of style.split(";")) {
-    const at = declaration.indexOf(":");
-    if (at < 0) continue;
-    if (declaration.substring(0, at).trim().toLowerCase() === property) found = declaration.substring(at + 1).trim();
-  }
-  return found;
-}
-
 function backgroundOf(node: HtmlNode): string {
   const own = cssColor(styleValue(node, "background-color"));
   if (own !== "") return own;
@@ -742,11 +782,6 @@ function backgroundOf(node: HtmlNode): string {
     if (color !== "") return color;
   }
   return cssColor(attributeValue(node, "bgcolor"));
-}
-
-function pixels(value: string, limit: number): number {
-  const m = /^(\d{1,4}(?:\.\d+)?)(?:px)?$/i.exec(value.trim());
-  return m ? Math.min(limit, Math.round(Number(m[1]))) : 0;
 }
 
 /** The padding a box asks for, as "top right bottom left" in points, or "". */
@@ -774,10 +809,42 @@ function alignOf(node: HtmlNode): string {
   return "";
 }
 
-/** Writes `body` inside the box `node` asks for, if it asks for one. */
-function inBox(node: HtmlNode, state: SerializeState, body: () => void) {
+/** A table that takes the width there is: `100%`, or as wide as the room or wider. */
+function tableFills(node: HtmlNode, outer: BoxContext): boolean {
+  const said = (styleValue(node, "width") || attributeValue(node, "width")).trim();
+  if (/^100(?:\.0+)?%$/.test(said)) return !(pixels(styleValue(node, "max-width"), 4096) > 0 && pixels(styleValue(node, "max-width"), 4096) < outer.width);
+  const px = pixels(said, 4096);
+  return px > 0 && px >= outer.width - 8;
+}
+
+/** The width a box asks for, in points: a table's or a cell's own, or a block's `max-width` centred by `margin: auto`; 0 for none. */
+function widthOf(node: HtmlNode, outer: BoxContext, table: boolean): number {
+  const said = (styleValue(node, "width") || attributeValue(node, "width")).trim();
+  let px = pixels(said, 4096);
+  const percent = /^(\d{1,3})(?:\.\d+)?%$/.exec(said);
+  if (percent && Number(percent[1]) < 100) px = Math.round((Number(percent[1]) / 100) * outer.width);
+  const cap = pixels(styleValue(node, "max-width"), 4096);
+  if (cap > 0 && (px === 0 || px > cap)) px = cap;
+  return table || centredByMargin(node) || backgroundOf(node) !== "" ? px : 0;
+}
+
+/** A block with `margin: 0 auto`: a browser centres it in the width around. */
+function centredByMargin(node: HtmlNode): boolean {
+  const margin = styleValue(node, "margin").trim().split(/\s+/);
+  const right = styleValue(node, "margin-right") || margin[1] || "";
+  const left = styleValue(node, "margin-left") || margin[3] || margin[1] || "";
+  return /^auto$/i.test(right.trim()) && /^auto$/i.test(left.trim());
+}
+
+/**
+ * Writes `body` inside the box `node` asks for, if it asks for one. With
+ * `cell` (a column's `valign`), the box is always written, as an
+ * `<omamail-cell>`: one of the columns of the row being written, its width
+ * the row's to give.
+ */
+function inBox(node: HtmlNode, state: SerializeState, body: () => void, cell?: string) {
   const name = nameOf(node);
-  if (!BOX_ELEMENTS[name] || state.insideCell > 0 || state.insideLink > 0) {
+  if (cell === undefined && (!BOX_ELEMENTS[name] || state.insideCell > 0 || state.insideLink > 0 || state.insideHeading > 0)) {
     body();
     return;
   }
@@ -793,41 +860,100 @@ function inBox(node: HtmlNode, state: SerializeState, body: () => void) {
   const byAttribute = table ? false : own !== "" ? styleValue(node, "text-align") === "" : outer.byAttribute;
   const senderFg = cssColor(styleValue(node, "color") || attributeValue(node, "color")) || outer.senderFg;
   const paint = bg || outer.bg;
-  const box: BoxContext = { bg: paint, fg: paint ? readableOn(paint, senderFg) : "", senderFg, align, byAttribute };
+  // A heading the sender gave no size keeps the app's heading sizes: its box says none.
+  const heading = HEADINGS[name] === true;
+  const ownSize = state.scale.ofBlock(node);
+  const size = ownSize ?? (heading ? 1 : outer.size);
+  const padding = paddingOf(node);
   // A table as wide as the page fills it, as a block does.
-  const fills = table && /^100(?:\.0+)?%$/.test((attributeValue(node, "width") || styleValue(node, "width")).trim());
-  // A block fills the width around it; only a table, as wide as it says, is
-  // placed: centred by its own `align` or an `align` attribute's centring around it.
-  const centred = table && !fills && (own === "center" || (outer.align === "center" && outer.byAttribute));
-  if (bg === "" && !centred && box.align === outer.align && box.fg === outer.fg) {
+  const fills = table && tableFills(node, outer);
+  const width = cell === undefined && !fills ? widthOf(node, outer, table) : 0;
+  const narrower = width > 0 && width < outer.width - 8;
+  // A block fills the width around it; a table, as wide as it says, is
+  // placed: centred by its own `align` or an `align` attribute's centring
+  // around it, a block of `margin: auto` in the middle. One that says no
+  // width is as wide as what it holds, as a button is.
+  const centring = own === "center" || (outer.align === "center" && outer.byAttribute);
+  const centred = cell === undefined && ((table && !fills && centring) || (!table && narrower && centredByMargin(node)));
+  const shrinks = cell === undefined && table && !fills && width === 0 && !centred && (bg !== "" || ownRows(node).some((r) => cellsOf(r).some((c) => backgroundOf(c) !== "")));
+  const inner = (narrower ? width : outer.width) - padding.split(" ").reduce((total, v, i) => total + (i % 2 === 1 ? Number(v) || 0 : 0), 0);
+  const box: BoxContext = { bg: paint, fg: paint ? readableOn(paint, senderFg) : "", senderFg, align, byAttribute, size, width: Math.max(80, inner) };
+  if (cell === undefined && bg === "" && !centred && !shrinks && !narrower && padding === "" && box.align === outer.align && box.fg === outer.fg && (size === outer.size && !(heading && ownSize !== null))) {
     // Nothing to draw, but what passes down (an attribute's centring) may differ.
     state.box = box;
     body();
     state.box = outer;
     return;
   }
-  let open = "<" + BOX_TAG;
+  const tag = cell === undefined ? BOX_TAG : CELL_TAG;
+  let open = "<" + tag;
   if (bg !== "") open += attribute("bg", bg);
   // Colour and alignment pass to the boxes inside, so a box names only its changes.
   if (box.fg !== outer.fg && box.fg !== "") open += attribute("fg", box.fg);
   if (box.align !== outer.align) open += attribute("align", box.align || "left");
   if (centred) open += attribute("place", "center");
+  if (padding !== "") open += attribute("padding", padding);
   if (bg !== "") {
-    const padding = paddingOf(node);
-    if (padding !== "") open += attribute("padding", padding);
     const radius = pixels(styleValue(node, "border-radius"), BOX_RADIUS_LIMIT);
     if (radius > 0) open += attribute("radius", String(radius));
-    const width = numeric(attributeValue(node, "width"), 4096) || String(pixels(styleValue(node, "width"), 4096) || "");
-    if (width !== "" && width !== "0") open += attribute("width", width);
-    if (table && !fills) open += attribute("table", "");
   }
+  if (narrower || (bg !== "" && width > 0)) open += attribute("width", String(width));
+  if ((table && !fills && bg !== "") || shrinks) open += attribute("table", "");
+  if (size !== outer.size || (heading && ownSize !== null)) open += attribute("size", String(size));
+  if (heading && ownSize !== null) open += attribute("heading", "");
+  if (cell !== undefined) open += cell;
   // Alone in a block, so TextView reads it as a block of its own: next to
   // text or another box it would be an inline node, its blocks run together.
   state.out.push("<div>" + open + ">");
   state.box = box;
   body();
   state.box = outer;
-  state.out.push("</" + BOX_TAG + "></div>");
+  state.out.push("</" + tag + "></div>");
+}
+
+// ------------------------------------------------------------------ buttons
+
+/** A link the sender drew as a button, which Body draws as one: its label, nothing else. */
+export const BUTTON_TAG = "omamail-button";
+
+/**
+ * A link drawn as a button: padded around its label, on a background of its
+ * own or as the only thing in a painted box (the button's colour is then
+ * the box's). Only words: a link around a picture stays a link.
+ */
+function isButton(node: HtmlNode, state: SerializeState): boolean {
+  if (state.insideCell > 0 || state.insideHeading > 0 || imagesIn(node) > 0 || decodeReferences(textOf(node)).trim() === "") return false;
+  const sides = paddingOf(node).split(" ").map(Number);
+  const padded = (sides[0] ?? 0) + (sides[2] ?? 0) > 0 && (sides[1] ?? 0) + (sides[3] ?? 0) > 0;
+  const shown = /^(inline-block|block|table)\b/i.test(styleValue(node, "display"));
+  return padded && (backgroundOf(node) !== "" || (shown && state.box.bg !== ""));
+}
+
+function serializeButton(node: HtmlNode, target: string, state: SerializeState) {
+  const bg = backgroundOf(node);
+  const paint = bg || state.box.bg;
+  const senderFg = cssColor(styleValue(node, "color")) || state.box.senderFg;
+  let open = "<" + BUTTON_TAG + attribute("href", target);
+  if (bg !== "") open += attribute("bg", bg);
+  if (paint !== "") open += attribute("fg", readableOn(paint, senderFg));
+  const padding = paddingOf(node);
+  if (padding !== "") open += attribute("padding", padding);
+  const radius = pixels(styleValue(node, "border-radius"), BOX_RADIUS_LIMIT);
+  if (radius > 0) open += attribute("radius", String(radius));
+  // `display: block` fills the box around; an inline one sits where the text does.
+  if (/^block\b/i.test(styleValue(node, "display"))) open += attribute("place", "stretch");
+  else if (state.box.align !== "") open += attribute("place", state.box.align);
+  const size = state.scale.ratio(node);
+  if (size !== state.box.size) open += attribute("size", String(size));
+  if (/^(bold|bolder|[6-9]00)$/i.test(styleValue(node, "font-weight") || styleValue(node.children?.find((c) => c.type === "element") ?? node, "font-weight"))) open += attribute("bold", "");
+  const label = decodeReferences(textOf(node)).replace(/\s+/g, " ").trim();
+  state.out.push("<div>" + open + ">" + escapeText(label) + "</" + BUTTON_TAG + "></div>");
+}
+
+/** Holds a button, which TextView reads as a block: a paragraph around it would be split. */
+function holdsButton(node: HtmlNode, state: SerializeState, depth = 0): boolean {
+  if (depth > MAX_DEPTH) return false;
+  return (node.children ?? []).some((c) => (nameOf(c) === "a" && isButton(c, state)) || (c.type === "element" && holdsButton(c, state, depth + 1)));
 }
 
 /**
@@ -866,7 +992,13 @@ function serializeNode(node: HtmlNode, state: SerializeState, depth: number) {
   const name = String(node.name ?? "").toLowerCase();
   if (DROPPED_ELEMENTS[name]) return;
   if (!KEPT_ELEMENTS[name]) {
-    inBox(node, state, () => serializeChildren(node, state, depth));
+    // A `<span>` the sender made bold: TextView reads weight only from `<b>`.
+    const bold = (name === "span" || name === "font") && /^(bold|bolder|[6-9]00)$/i.test(styleValue(node, "font-weight")) && !holdsLayout(node, 0) && !holdsButton(node, state);
+    inBox(node, state, () => {
+      if (bold) state.out.push("<b>");
+      serializeChildren(node, state, depth);
+      if (bold) state.out.push("</b>");
+    });
     return;
   }
   if (HEADINGS[name] && state.insideCell > 0) {
@@ -897,7 +1029,9 @@ function serializeNode(node: HtmlNode, state: SerializeState, depth: number) {
     const width = numeric(attributeValue(node, "width"), 4096);
     if (width !== "") tag += attribute("width", width);
     const height = numeric(attributeValue(node, "height"), 4096);
-    if (height !== "" && width !== "") tag += attribute("height", height);
+    // A height alone sizes a logo (its width from the picture's own shape),
+    // unless a style says the height follows the width.
+    if (height !== "" && (width !== "" || !/^auto$/i.test(styleValue(node, "height")))) tag += attribute("height", height);
     tag += ">";
     if (state.linkImages && state.insideLink === 0) {
       state.out.push("<a" + attribute("href", imageLink(state.images)) + ">" + tag + "</a>");
@@ -915,6 +1049,10 @@ function serializeNode(node: HtmlNode, state: SerializeState, depth: number) {
       serializeChildren(node, state, depth);
       return;
     }
+    if (isButton(node, state)) {
+      serializeButton(node, target, state);
+      return;
+    }
     open += attribute("href", target);
   } else if (name === "td" || name === "th") {
     const span = numeric(attributeValue(node, "colspan"), 64);
@@ -927,17 +1065,23 @@ function serializeNode(node: HtmlNode, state: SerializeState, depth: number) {
     state.out.push(open + ">");
     return;
   }
+  // A paragraph around a button would be closed by it: the button is a block.
+  if (name === "p" && state.insideCell === 0 && holdsButton(node, state)) open = "<div";
+  const close = open === "<div" ? "div" : name;
   // A data table's cell stays a cell: a box inside a row would be inline.
   const cell = name === "td" || name === "th";
+  const heading = HEADINGS[name] === true;
   const write = cell ? (body: () => void) => body() : (body: () => void) => inBox(node, state, body);
   write(() => {
     state.out.push(open + ">");
     if (name === "a") state.insideLink++;
     if (cell) state.insideCell++;
+    if (heading) state.insideHeading++;
     serializeChildren(node, state, depth);
+    if (heading) state.insideHeading--;
     if (cell) state.insideCell--;
     if (name === "a") state.insideLink--;
-    state.out.push("</" + name + ">");
+    state.out.push("</" + close + ">");
   });
 }
 
@@ -949,7 +1093,8 @@ function serializeNode(node: HtmlNode, state: SerializeState, depth: number) {
 export function toHtml(tree: HtmlNode | null | undefined, options: SerializeOptions = {}): string {
   if (!tree) return "";
   const state: SerializeState = {
-    out: [], linkImages: options.linkImages === true, alts: options.alts ?? null, images: 0, insideLink: 0, insideCell: 0, box: NO_BOX,
+    out: [], linkImages: options.linkImages === true, alts: options.alts ?? null, images: 0, insideLink: 0, insideCell: 0, insideHeading: 0, box: NO_BOX,
+    scale: typeScale(tree),
   };
   serializeNode(tree, state, 0);
   return state.out.join("");

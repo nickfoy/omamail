@@ -56,6 +56,7 @@ export { TextEditor, type TextEditorProps } from "./TextEditor";
 // Content renderers and refs features need without reaching past ui.
 export {
   TextView,
+  type TextViewBlock,
   type TextViewClasses,
   type TextViewCustomNode,
   type TextViewDocument,

@@ -601,7 +601,8 @@ fn clean(n: &mut Node, images: &mut Images<'_>, keep: Keep) {
             }
         }
         let styles = declarations(c.attr("style"));
-        if !tree::void(&c.name) && hidden(&styles) {
+        // A hidden picture too: a dark-mode logo waits hidden beside the light one.
+        if (!tree::void(&c.name) || c.name == "img") && hidden(&styles) {
             continue;
         }
         if c.name == "img" && images.sources.len() < images.limit {
@@ -799,6 +800,15 @@ pub fn sanitize(source: &str, options: &Value) -> Result<Value, &'static str> {
         centring: options["dropCentring"] != true,
     };
     clean(&mut root, &mut images, keep);
+    // The app lays the sender's tables out itself (`toHtml` in
+    // src/mail/message/html.ts): its document keeps them, so a table inside
+    // a centred cell still starts its text over, its cells still stand side
+    // by side. The flattened markup is what the size limits are measured on.
+    let document = keep.centring.then(|| {
+        let mut document = root.clone();
+        collapse(&mut document);
+        document
+    });
     if options["keepTables"] != true {
         flatten_tables(
             &mut root,
@@ -811,8 +821,9 @@ pub fn sanitize(source: &str, options: &Value) -> Result<Value, &'static str> {
     let html = serialize(&root)?;
     let size = measure(&root, &html);
     let heavy = too_heavy_to_draw(&root, &size);
+    let document = document.unwrap_or(root);
     Ok(
-        json!({"html":html,"blockedImages":images.blocked,"images":images.kept,"remoteImages":images.loadable,"remoteImageSources":images.sources,"complexity":size,"tooHeavy":heavy,"plainText":plain,"reader":reader,"document":root}),
+        json!({"html":html,"blockedImages":images.blocked,"images":images.kept,"remoteImages":images.loadable,"remoteImageSources":images.sources,"complexity":size,"tooHeavy":heavy,"plainText":plain,"reader":reader,"document":document}),
     )
 }
 pub fn request(params: &Value) -> Result<Value, &'static str> {
